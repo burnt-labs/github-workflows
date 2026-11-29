@@ -55,7 +55,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: burnt-labs/github-workflows
-          ref: e07ac2a6a14370ee9e745358a80f08293cf104d4 # unreleased
+          ref: da5a5feabc6cd93b85933c25740236d88c9afd64 # unreleased
           path: .burnt-workflows
           persist-credentials: false
       - name: Require and validate distribution policy
@@ -88,7 +88,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: burnt-labs/github-workflows
-          ref: e07ac2a6a14370ee9e745358a80f08293cf104d4 # unreleased
+          ref: da5a5feabc6cd93b85933c25740236d88c9afd64 # unreleased
           path: .burnt-workflows
           persist-credentials: false
       - name: Download build artifacts
