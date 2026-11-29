@@ -1193,8 +1193,9 @@ function loadDistPolicy(root, policyPath = ".github/dist-policy.jsonc") {
     "policy path escapes the repository",
   );
   const source = fs.readFileSync(resolved, "utf8");
-  const tree = parseTree2(source, [], { allowTrailingComma: true });
-  check(tree, "policy is not valid JSONC");
+  const errors = [];
+  const tree = parseTree2(source, errors, { allowTrailingComma: true });
+  check(tree && errors.length === 0, "policy is not valid JSONC");
   return validateDistPolicy(getNodeValue2(tree));
 }
 function assertPublishContext(policy, { repository, refType, refName }) {
@@ -1247,17 +1248,27 @@ function find(root, name) {
   return found;
 }
 function stage(policy, { tag, artifactDir, outDir }) {
+  const names = /* @__PURE__ */ new Set();
+  const files = policy.files.map((file) => {
+    const name = expandName(file.name, tag);
+    check(segment.test(name), `file name ${name} is invalid`);
+    check(!names.has(name), "file names must be unique");
+    names.add(name);
+    check(
+      ![checksumFile, innerChecksumFile].includes(name),
+      "file name collides with a generated checksum file",
+    );
+    return { file, name };
+  });
   fs.mkdirSync(outDir, { recursive: true });
   const staged = [];
   const inner = [];
-  for (const file of policy.files) {
+  for (const { file, name } of files) {
     const matches = find(artifactDir, file.source);
     check(
       matches.length === 1,
       `expected exactly one ${file.source} in the build artifacts, found ${matches.length}`,
     );
-    const name = expandName(file.name, tag);
-    check(segment.test(name), `file name ${name} is invalid`);
     const target = path.join(outDir, name);
     if (file.archive === "tar.gz") {
       const work = fs.mkdtempSync(path.join(os.tmpdir(), "dist-member-"));

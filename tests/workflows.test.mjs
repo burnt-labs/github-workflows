@@ -2158,6 +2158,8 @@ test("validator distribution publishes only from policy, behind an environment, 
     job.steps.find((s) => s.with?.repository === "burnt-labs/github-workflows"),
   );
   assert.equal(tools[0].with.ref, tools[1].with.ref);
+  // A policy may live outside .github, so the caller checkout is not sparse.
+  assert.doesNotMatch(source, /sparse-checkout/);
   assert.match(tools[0].with.ref, /^[0-9a-f]{40}$/);
   for (const step of [...workflow.jobs.policy.steps, ...steps].filter((s) =>
     s.uses?.startsWith("actions/checkout"),

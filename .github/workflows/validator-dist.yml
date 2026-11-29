@@ -47,7 +47,6 @@ jobs:
       - name: Checkout repository policy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github
           persist-credentials: false
       - name: Reserve central tools directory
         run: test ! -e .burnt-workflows && test ! -L .burnt-workflows
@@ -80,7 +79,6 @@ jobs:
       - name: Checkout repository policy
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          sparse-checkout: .github
           persist-credentials: false
       - name: Reserve central tools directory
         run: test ! -e .burnt-workflows && test ! -L .burnt-workflows

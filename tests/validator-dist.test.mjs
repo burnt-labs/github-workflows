@@ -102,6 +102,13 @@ test("the policy loads as JSONC and cannot escape the repository", () => {
     `// comment\n${JSON.stringify(valid(), null, 2).replace(/\n}$/, ",\n}")}\n`,
   );
   assert.equal(loadDistPolicy(root).adminId, "ci");
+  // The parser recovers from syntax errors; a recovered tree must not load.
+  const policyFile = path.join(root, ".github/dist-policy.jsonc");
+  const text = JSON.stringify(valid(), null, 2);
+  fs.writeFileSync(policyFile, `${text}\n${text}\n`);
+  assert.throws(() => loadDistPolicy(root), /not valid JSONC/);
+  fs.writeFileSync(policyFile, text.replace(/\n}$/, ""));
+  assert.throws(() => loadDistPolicy(root), /not valid JSONC/);
   assert.throws(
     () => loadDistPolicy(root, "../outside.jsonc"),
     /repository-relative/,
@@ -153,6 +160,35 @@ function artifacts(root) {
   fs.writeFileSync(path.join(root, "xiond-linux-arm64/xiond-linux-arm64"), arm);
   return { amd, arm };
 }
+
+test("stage rejects names that collide only after the tag is expanded", () => {
+  const root = tmp();
+  artifacts(root);
+  const stageWith = (names, tag) => {
+    const policy = valid();
+    policy.files = names.map((name, i) => ({
+      ...policy.files[i % 2],
+      name,
+    }));
+    const outDir = tmp();
+    return {
+      run: () => stage(policy, { tag, artifactDir: root, outDir }),
+      outDir,
+    };
+  };
+  const dup = stageWith(["x_{tag}.tar.gz", "x_v1.tar.gz"], "v1");
+  assert.throws(dup.run, /unique/);
+  assert.deepEqual(fs.readdirSync(dup.outDir), [], "nothing is written");
+  const reserved = valid();
+  reserved.files = [
+    { source: "xiond-linux-amd64", name: "{tag}", archive: "none" },
+  ];
+  assert.throws(
+    () =>
+      stage(reserved, { tag: "SHA256SUMS", artifactDir: root, outDir: tmp() }),
+    /collides/,
+  );
+});
 
 test("stage builds reproducible archives and checksum files", () => {
   const policy = valid();
