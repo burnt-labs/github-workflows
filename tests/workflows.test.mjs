@@ -2125,3 +2125,45 @@ test("Phala deploy and reseal read a 1Password item only when policy names its t
     "${{ runner.temp }}/phala-runtime.json",
   );
 });
+
+test("validator distribution publishes only from policy, behind an environment, with the credential in the last step", () => {
+  const source = fs.readFileSync(`${directory}/validator-dist.yml`, "utf8");
+  const workflow = parse(source);
+  assert.deepEqual(Object.keys(workflow.jobs), ["policy", "publish"]);
+  assert.equal(workflow.permissions.contents, "read");
+  assert.equal(workflow.jobs.publish.needs, "policy");
+  assert.match(
+    workflow.jobs.publish.environment.name,
+    /fromJSON\(needs\.policy\.outputs\.plan\)\.githubEnvironment/,
+  );
+  assert.equal(workflow.jobs.publish.concurrency["cancel-in-progress"], false);
+  assert.equal(workflow.on.workflow_call.inputs.operation.default, "publish");
+  assert.match(source, /operation must be publish/);
+
+  // The one place a secret appears is the final step, selected by policy name.
+  const secretRefs = source.match(/secrets[.[][^\n]*/g) ?? [];
+  assert.equal(secretRefs.length, 1, secretRefs.join("\n"));
+  const steps = workflow.jobs.publish.steps;
+  const last = steps.at(-1);
+  assert.match(
+    last.env.DIST_ADMIN_TOKEN,
+    /secrets\[fromJSON\(needs\.policy\.outputs\.plan\)\.adminTokenSecret\]/,
+  );
+  assert.match(last.run, /validator-dist\.bundle\.mjs publish/);
+  for (const step of steps.slice(0, -1))
+    assert.doesNotMatch(JSON.stringify(step), /secrets/);
+
+  // Both jobs run the same pinned central tools and never persist credentials.
+  const tools = [workflow.jobs.policy, workflow.jobs.publish].map((job) =>
+    job.steps.find((s) => s.with?.repository === "burnt-labs/github-workflows"),
+  );
+  assert.equal(tools[0].with.ref, tools[1].with.ref);
+  assert.match(tools[0].with.ref, /^[0-9a-f]{40}$/);
+  for (const step of [...workflow.jobs.policy.steps, ...steps].filter((s) =>
+    s.uses?.startsWith("actions/checkout"),
+  ))
+    assert.equal(step.with["persist-credentials"], false);
+
+  // The credential never reaches a dependency install or a consumer command.
+  assert.doesNotMatch(source, /npm |pnpm |yarn /);
+});

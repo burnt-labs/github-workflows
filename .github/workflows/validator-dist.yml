@@ -1,0 +1,104 @@
+name: Burnt Validator Distribution
+
+# One entry flow for handing built release binaries to validators through the
+# validator distribution service (burnt-labs/xion-validator-dist). The first
+# operation is `publish`: package the build's artifacts, upload them under the
+# release tag, and prove the upload. A caller declares what to publish in
+# `.github/dist-policy.jsonc` and passes `secrets: inherit`; this workflow
+# selects only the secret the policy names, at the last step.
+
+on:
+  workflow_call:
+    inputs:
+      operation:
+        description: publish uploads this run's build artifacts under the release tag
+        required: false
+        default: publish
+        type: string
+      dist-policy-path:
+        description: Repository-relative distribution policy
+        required: false
+        default: .github/dist-policy.jsonc
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  policy:
+    name: Distribution policy
+    runs-on: ubicloud-standard-2
+    outputs:
+      plan: ${{ steps.policy.outputs.plan }}
+    env:
+      DIST_POLICY_PATH: ${{ inputs.dist-policy-path }}
+      SOURCE_REPOSITORY: ${{ github.repository }}
+      SOURCE_REF_TYPE: ${{ github.ref_type }}
+      SOURCE_REF_NAME: ${{ github.ref_name }}
+    steps:
+      - name: Validate operation
+        env:
+          DIST_OPERATION: ${{ inputs.operation }}
+        run: |
+          if [ "$DIST_OPERATION" != publish ]; then
+            echo "::error::operation must be publish"
+            exit 1
+          fi
+      - name: Checkout repository policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Reserve central tools directory
+        run: test ! -e .burnt-workflows && test ! -L .burnt-workflows
+      - name: Checkout central distribution tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: burnt-labs/github-workflows
+          ref: e07ac2a6a14370ee9e745358a80f08293cf104d4 # unreleased
+          path: .burnt-workflows
+          persist-credentials: false
+      - name: Require and validate distribution policy
+        id: policy
+        run: node .burnt-workflows/scripts/validator-dist.bundle.mjs plan
+
+  publish:
+    name: Publish to validators
+    needs: policy
+    runs-on: ubicloud-standard-2
+    environment:
+      name: ${{ fromJSON(needs.policy.outputs.plan).githubEnvironment }}
+    concurrency:
+      group: burnt-validator-dist-${{ github.repository }}-${{ github.ref_name }}
+      cancel-in-progress: false
+    env:
+      DIST_POLICY_PATH: ${{ inputs.dist-policy-path }}
+      SOURCE_REPOSITORY: ${{ github.repository }}
+      SOURCE_REF_TYPE: ${{ github.ref_type }}
+      SOURCE_REF_NAME: ${{ github.ref_name }}
+    steps:
+      - name: Checkout repository policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - name: Reserve central tools directory
+        run: test ! -e .burnt-workflows && test ! -L .burnt-workflows
+      - name: Checkout central distribution tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: burnt-labs/github-workflows
+          ref: e07ac2a6a14370ee9e745358a80f08293cf104d4 # unreleased
+          path: .burnt-workflows
+          persist-credentials: false
+      - name: Download build artifacts
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: ${{ runner.temp }}/dist-artifacts
+          pattern: ${{ fromJSON(needs.policy.outputs.plan).artifactPattern }}
+          merge-multiple: true
+      - name: Package, upload and verify
+        env:
+          ARTIFACT_DIR: ${{ runner.temp }}/dist-artifacts
+          DIST_ADMIN_TOKEN: ${{ secrets[fromJSON(needs.policy.outputs.plan).adminTokenSecret] }}
+        run: node .burnt-workflows/scripts/validator-dist.bundle.mjs publish
