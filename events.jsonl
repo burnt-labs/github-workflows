@@ -1,0 +1,2 @@
+{"action": "accept", "category": "output-collision", "domain": "code", "finding": "C1", "pr": 69, "severity": "medium", "source": "suggestion", "ts": 1795996352, "user": "2xburnt"}
+{"action": "accept", "category": "validation-bypass", "domain": "code", "finding": "C2", "pr": 69, "severity": "medium", "source": "suggestion", "ts": 1795996352, "user": "2xburnt"}
