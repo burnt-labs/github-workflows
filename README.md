@@ -15,6 +15,7 @@ Consumers define:
 - `.github/npm-policy.jsonc` for npm packages
 - `.github/phala-policy.jsonc` for Phala CVM deployments
 - `.github/modal-policy.jsonc` for reviewed Modal deployments of existing images
+- `.github/dist-policy.jsonc` for publishing built binaries to validators ([docs/validator-dist.md](docs/validator-dist.md))
 
 Modal's capped schema, credential boundary, exact zk-email-prover migration
 example and release/adoption prerequisites are in [docs/modal.md](docs/modal.md).

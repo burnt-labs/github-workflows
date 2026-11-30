@@ -111,7 +111,7 @@ migration status are in `.agents/plans/phala-single-flow.md`:
 
 ## The flows
 
-Twelve workflows. Ten are entry points; two are internal.
+Thirteen workflows. Eleven are entry points; two are internal.
 
 | Workflow                 | Called by                   | Purpose                                           |
 | ------------------------ | --------------------------- | ------------------------------------------------- |
@@ -125,6 +125,7 @@ Twelve workflows. Ten are entry points; two are internal.
 | `npm-changesets.yml`     | consumer, on push to main   | Changesets version PR, multi-package publish      |
 | `phala-deploy.yml`       | consumer                    | Deploy, set up, update or reseal a Phala CVM      |
 | `modal-deploy.yml`       | consumer                    | Deploy a reviewed Modal target and existing image |
+| `validator-dist.yml`     | consumer                    | Publish built binaries to the validator service   |
 | `cloudflare-version.yml` | internal                    | One `wrangler versions upload` or `deploy`        |
 | `npm-publish.yml`        | internal                    | One `npm publish` via OIDC trusted publishing     |
 
@@ -140,6 +141,15 @@ Phala flows. All are validated by
 Reusable workflow callers may select alternate repository-relative `.jsonc`
 paths through the `quality-policy-path` and product-specific policy-path inputs.
 This is intended for monorepos; omitted inputs retain the root paths above.
+
+### dist-policy.jsonc
+
+Validator distribution goes through `validator-dist.yml`; the schema, the
+credential boundary and what `publish` verifies are in
+[docs/validator-dist.md](docs/validator-dist.md). A caller names the repository,
+tag pattern, GitHub Environment (the approval gate), the secret holding the admin
+token, and the files to package. A new need on this platform is a new operation
+of that flow.
 
 ### modal-policy.jsonc
 
