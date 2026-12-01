@@ -166,6 +166,18 @@ test("specs are classified against the published version", () => {
     c("1.0.0-alpha.85", ["1.0.0-alpha.82", "1.0.0-alpha.85"]).status,
     "current",
   );
+  // An exact pin whose own lockfile still resolves an older version.
+  assert.equal(c("1.0.0-alpha.85", ["1.0.0-alpha.82"]).status, "lock-behind");
+  assert.equal(c("1.0.0-alpha.85", null).status, "unknown");
+  assert.equal(c("1.0.0-alpha.85", undefined).status, "current");
+  // npm range semantics: a stable range does not admit a prerelease, and a
+  // prerelease range admits only prereleases on its own version tuple.
+  assert.equal(c("^25.0.2", ["25.0.2"], "25.1.0-rc.1").status, "pin-behind");
+  assert.equal(
+    c("^1.0.0-alpha.82", ["1.0.0-alpha.82"], "1.1.0-alpha.1").status,
+    "pin-behind",
+  );
+  assert.equal(c("^25.0.2", ["25.0.2"], "25.1.0").status, "lock-behind");
   assert.equal(c("^1.0.0-alpha.82", undefined).status, "current");
   assert.equal(c("^1.0.0-alpha.82", []).status, "current");
   assert.equal(c("^1.0.0-alpha.82", null).status, "unknown");

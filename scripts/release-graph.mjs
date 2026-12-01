@@ -248,11 +248,18 @@ export function classifyNpm({ spec, published, locked }) {
   if (!range) return { status: "unknown", reason: `unparsed spec ${spec}` };
   const floor = semver.minVersion(range);
   const inverted = Boolean(floor && semver.gt(floor, published));
-  if (!semver.satisfies(published, range, { includePrerelease: true }))
+  // npm's own semantics, as npm install applies them: a range admits a
+  // prerelease only on the same major.minor.patch as a prerelease it names.
+  if (!semver.satisfies(published, range))
     return { status: "pin-behind", inverted };
-  // An exact pin that names the published version is current, whatever else
-  // the lockfile holds for other workspaces.
-  if (semver.valid(spec)) return { status: "current", inverted };
+  // An exact pin is current once the lockfile also resolves the published
+  // version, whatever older ones it holds for other workspaces. A lockfile
+  // holding only older resolutions is behind its own manifest.
+  if (
+    semver.valid(spec) &&
+    locked?.some((version) => semver.eq(version, published))
+  )
+    return { status: "current", inverted };
   if (locked === null)
     return { status: "unknown", reason: "lockfile is binary", inverted };
   // Lockfiles are read whole, not per workspace, so any resolution older than

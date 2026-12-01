@@ -51,7 +51,13 @@ from xion v33 are `0.33.x`.
 
 The lockfile is read whole, not per workspace, so in a monorepo a `lock-behind`
 row means at least one workspace or transitive dependency still installs the
-older version.
+older version. An exact pin is `current` once the lockfile also resolves the
+published version; one whose lockfile holds only older resolutions is
+`lock-behind`.
+
+Specs are matched with npm's range rules: a range admits a prerelease only on
+the version tuple of a prerelease it names, so `^25.0.2` excludes `25.1.0-rc.1`
+and that row is `pin-behind`.
 
 ## Running it
 
