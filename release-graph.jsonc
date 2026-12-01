@@ -1,0 +1,667 @@
+// The burnt-labs release graph: what each publishing repository ships and
+// which repositories consume it. Read by scripts/release-graph.mjs; the drift
+// report (`node scripts/release-graph-cli.mjs drift`) checks every edge with a
+// `check` against the live registry and the consumer's default branch.
+// See docs/release-graph.md.
+//
+// First scope: the xion chain tree and the xion.js tree. Seeded from a scan of
+// every repository's manifests and workflows (2026-11-29) and re-read live on
+// 2026-12-01; edges the scan cannot see (images, submodules, wasm artifacts,
+// service calls) are added by hand.
+//
+// kind: "dispatch" — a workflow in the origin runs or dispatches the consumer.
+//       "bump-pr"  — a pin in the consumer needs a pull request. These move
+//                    through the consumer's own Dependabot configuration;
+//                    workflows here never commit or push.
+//       "manual"   — a person acts (a cask PR merge, an upgrade proposal).
+{
+  "schemaVersion": 1,
+  "owner": "burnt-labs",
+  "nodes": {
+    "xion": {
+      "artifacts": [{ "type": "github-release" }],
+      "notes": "xiond binaries and installers; publish-release.yaml runs the dispatch edges below.",
+    },
+    "xion-types": {
+      "artifacts": [
+        { "type": "npm", "name": "@burnt-labs/xion-types" },
+        { "type": "github-release" },
+      ],
+      "notes": "Also a crate (by git rev), PyPI and RubyGems packages, built per xion release by release.yaml.",
+    },
+    "xion.js": {
+      "artifacts": [
+        { "type": "npm", "name": "@burnt-labs/abstraxion-core" },
+        { "type": "npm", "name": "@burnt-labs/abstraxion-js" },
+        { "type": "npm", "name": "@burnt-labs/abstraxion-react" },
+        { "type": "npm", "name": "@burnt-labs/abstraxion-react-native" },
+        {
+          "type": "npm",
+          "name": "@burnt-labs/account-management",
+          "track": "alpha",
+        },
+        { "type": "npm", "name": "@burnt-labs/constants" },
+        { "type": "npm", "name": "@burnt-labs/signers" },
+      ],
+      "notes": "Changesets monorepo. account-management's latest dist-tag is a stale 0.0.1; its releases go to alpha.",
+    },
+    "xion-auth-sdk": {
+      "artifacts": [{ "type": "npm", "name": "@burnt-labs/xion-auth-sdk" }],
+    },
+  },
+  "edges": [
+    // xion -> chain distribution
+    {
+      "from": "xion",
+      "to": "xion-types",
+      "kind": "dispatch",
+      "via": ".github/workflows/publish-release.yaml",
+    },
+    {
+      "from": "xion",
+      "to": "xion-assets",
+      "kind": "dispatch",
+      "via": ".github/workflows/publish-release.yaml",
+    },
+    {
+      "from": "xion",
+      "to": "xion-mainnet-1",
+      "kind": "dispatch",
+      "via": ".github/workflows/publish-release.yaml",
+    },
+    {
+      "from": "xion",
+      "to": "xion-testnet-2",
+      "kind": "dispatch",
+      "via": ".github/workflows/publish-release.yaml",
+    },
+    {
+      "from": "xion",
+      "to": "homebrew-xion",
+      "kind": "manual",
+      "check": { "type": "cask", "path": "Casks/xiond.rb" },
+      "notes": "GoReleaser opens the cask PR; merging it is manual. Patch tags are optional for operators.",
+    },
+    // xion-types -> consumers
+    {
+      "from": "xion-types",
+      "to": "mob",
+      "kind": "bump-pr",
+      "check": {
+        "type": "cargo-git-rev",
+        "path": "core/Cargo.toml",
+        "crate": "xion-types",
+      },
+    },
+    {
+      "from": "xion-types",
+      "to": "dao-dao-indexer",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/xion-types",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion-types",
+      "to": "oauth2-api-service",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/xion-types",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion-types",
+      "to": "xion-dashboard-app",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/xion-types",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion-types",
+      "to": "xion.js",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/xion-types",
+        "manifests": [
+          "packages/abstraxion-core/package.json",
+          "packages/account-management/package.json",
+          "packages/signers/package.json",
+        ],
+      },
+    },
+    // xion.js -> consumers
+    {
+      "from": "xion.js",
+      "to": "abstraxion-expo-demo",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react-native",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "abstraxion-reclaim-demo",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react-native",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "account-abstraction-api",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/signers",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "agent-payments-router",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/constants",
+        "manifests": ["apps/gateway/package.json", "package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "AirHelp-Demo",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react-native",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "brale-ach-demo",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "burnt-data-passport",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-core",
+        "manifests": ["apps/web/package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "burnt-data-passport",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react",
+        "manifests": ["apps/web/package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "burnt-data-passport",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react-native",
+        "manifests": ["apps/mobile/package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "burnt-data-passport",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/signers",
+        "manifests": ["apps/web/package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "burnt-mobile-app",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react-native",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "burnt-pyramid",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "burnt-pyramid",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/signers",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "burnt-whistleblower",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "burnt-whistleblower",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/signers",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "CampaignOS",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react",
+        "manifests": ["apps/portal/package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "coinflow-demo",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "klout",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-core",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "klout",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-js",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "klout",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react-native",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "oauth2-api-service",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-core",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "oauth2-api-service",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/constants",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "redacted",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "service-marketplace-demo-ui",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "Sprout",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "tls-app-attest",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-core",
+        "manifests": ["platform_sdks/expo-satya-attest/package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "tls-app-attest",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-js",
+        "manifests": [
+          "platform_sdks/expo-satya-attest/expo-satya-attest-example/package.json",
+          "platform_sdks/expo-satya-attest/package.json",
+        ],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "tradeos-cw-sc",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-core",
+        "manifests": ["examples/demo-app/package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "tradeos-cw-sc",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react",
+        "manifests": ["examples/demo-app/package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "tradeos-cw-sc",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/constants",
+        "manifests": ["examples/demo-app/package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "treasury-worker",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/account-management",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-auth-sdk",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-core",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-backend-session-demo",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-core",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-backend-session-demo",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/constants",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-dashboard-app",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-core",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-dashboard-app",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/account-management",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-dashboard-app",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/constants",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-dashboard-app",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/signers",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-demos",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react",
+        "manifests": ["fullstack/abstraxion-chess/abstraxion_ui/package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-explorer",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-js",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-frontends",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-core",
+        "manifests": ["apps/xion-admin/package.json"],
+      },
+      "notes": "Exact pins on purpose: CI validates the newest xion.js release.",
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-frontends",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-react",
+        "manifests": [
+          "apps/xion-admin/package.json",
+          "apps/xion-app/package.json",
+        ],
+      },
+      "notes": "Exact pins on purpose: CI validates the newest xion.js release.",
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-frontends",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/account-management",
+        "manifests": ["apps/xion-app/package.json"],
+      },
+      "notes": "Exact pins on purpose: CI validates the newest xion.js release.",
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-frontends",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/constants",
+        "manifests": [
+          "apps/xion-app/package.json",
+          "packages/chain-config/package.json",
+        ],
+      },
+      "notes": "Exact pins on purpose: CI validates the newest xion.js release.",
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-frontends",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/signers",
+        "manifests": ["apps/xion-app/package.json"],
+      },
+      "notes": "Exact pins on purpose: CI validates the newest xion.js release.",
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-signer-mode-backend-demo",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-core",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-signer-mode-backend-demo",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/abstraxion-js",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-signer-mode-backend-demo",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/account-management",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-signer-mode-backend-demo",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/constants",
+        "manifests": ["package.json"],
+      },
+    },
+    {
+      "from": "xion.js",
+      "to": "xion-signer-mode-backend-demo",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/signers",
+        "manifests": ["package.json"],
+      },
+    },
+    // xion-auth-sdk -> consumers
+    {
+      "from": "xion-auth-sdk",
+      "to": "burnt-data-passport",
+      "kind": "bump-pr",
+      "check": {
+        "type": "npm",
+        "artifact": "@burnt-labs/xion-auth-sdk",
+        "manifests": ["apps/web/package.json"],
+      },
+    },
+  ],
+}
