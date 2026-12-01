@@ -2,13 +2,14 @@
   "files": {
     "dismissals.jsonl": "2784291fab9fbac3ecf907805850e966d92d755d5b848c2a3d4be05782a0a9fa",
     "guidance.md": "4e03d54a111ae1bf37982b0d94d18ad49707b8fda34681d52f53292e4a79a5ee",
-    "memory/INDEX.md": "5ee41416b7e85d367f46d0e53bc636cd32acdd15b9d035948ca65e7b5b917355",
+    "memory/INDEX.md": "3b506a7ce9443aac9af04507583e3d5550d5cd21c1a10d4417f8600b8b73f1da",
     "memory/notes/cloudflare-transitive-workflow-pins.md": "5daf64b0df4068ec6ef02191f160daa276401f09eeebd7dd5f304e801d5e83dc",
+    "memory/notes/distribution-expanded-output-namespace.md": "4cdfade0fd568bd9ccaf97570c0cf7f3d6dcb8478b62f72c3102fe3894b5fbb8",
     "memory/notes/frontend-build-directory-lifecycle.md": "2ff004b1694551c8cef205c70098d929f8a1d5aa524630a054e6f23e8dc60da9",
     "memory/notes/phala-reseal-environment-replacement.md": "34b2a1aeb043a3e0203916fdab26c4abbece8b9d6286ad7f8d9d15792ec20d7a",
     "memory/notes/wrangler-environment-resolution.md": "c0391ccc2d32845d5f8693d20bcb07fb590c35edc7f60dcc9fcc819b052c9262",
     "stats.json": "9a19676e2cfd43de97c53fe95eaf1178c2e0aac35f48c69dc7ca55d616a4c3ff"
   },
-  "sealed": "9535d7a30da612c509cbbd5e8fea30907f33a992",
+  "sealed": "6516f52a8f61d2c17a411f8ce795928f88bbf1bf",
   "version": 1
 }
