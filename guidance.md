@@ -1,11 +1,12 @@
 # Reviewer guidance
 
-This file is machine-maintained from baseline-weighted maintainer feedback. Category rules require a strong signal; evidence standards remain unchanged.
+Machine-maintained from weighted maintainer feedback. Initial data is sparse (two accepted findings); no strong category-level preferences are established yet.
 
 ## Do not flag
 
-No category-specific exclusions are supported by the current feedback.
+- No category exclusions are supported by the current feedback.
 
 ## Prioritize
 
-No category-specific priorities are established yet. `output-collision` and `validation-bypass` each have one acceptance, no rejections, and a weighted score of +0.25—insufficient feedback to establish a strong preference.
+- Provisional positive signals: **output-collision** and **validation-bypass**, each with one acceptance and a weighted score of +0.25. Retain attention to these categories without treating this limited feedback as a strong priority ranking.
+- These preference notes do not change evidence requirements.
