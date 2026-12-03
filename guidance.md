@@ -1,6 +1,6 @@
 # Reviewer guidance
 
-Machine-maintained from weighted maintainer feedback. Data remains sparse (three accepted findings); no strong category-level preferences are established yet.
+Machine-maintained from weighted maintainer feedback. Evidence remains sparse: three accepted findings and no rejections; no strong category-level preferences are established.
 
 ## Do not flag
 
@@ -8,5 +8,5 @@ Machine-maintained from weighted maintainer feedback. Data remains sparse (three
 
 ## Prioritize
 
-- Provisional positive signals: **output-collision**, **semver-range-mismatch**, and **validation-bypass**, each with one acceptance and a weighted score of +0.20. Retain attention to these categories without treating this limited feedback as a strong priority ranking.
+- Retain provisional attention to **output-collision**, **semver-range-mismatch**, and **validation-bypass**: each has one acceptance, no rejections, and a weighted score of +0.20. These limited signals do not establish a strong priority ranking.
 - These preference notes do not change evidence requirements.
