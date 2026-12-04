@@ -154,10 +154,10 @@ jobs:
           fetch-depth: 0
           # Do not leave the job's token in `.git/config`. The install and
           # build run package code before anything publishes, so a persisted
-          # credential is reachable by the dependency tree. `commitMode:
-          # github-api` below authenticates through GITHUB_TOKEN instead, and
-          # API commits are signed by GitHub, which branch protection tends
-          # to want.
+          # credential is reachable by the dependency tree. The changesets
+          # step below pushes through the GitHub API with its github-token
+          # instead (`push-with-git-cli: false`), and API commits are signed
+          # by GitHub, which branch protection tends to want.
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -257,15 +257,23 @@ jobs:
         id: changesets
         if: steps.freshness.outputs.stale == 'false'
         uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        # v2 input names: v2 throws on the v1 names (title, commit, version,
+        # publish) and on commitMode, before doing anything.
         with:
-          title: ${{ inputs.pr-title }}
-          commit: ${{ inputs.pr-commit }}
-          version: ${{ inputs.version-command }}
-          publish: ${{ inputs.publish-command }}
+          pr-title: ${{ inputs.pr-title }}
+          commit-message: ${{ inputs.pr-commit }}
+          version-script: ${{ inputs.version-command }}
+          publish-script: ${{ inputs.publish-command }}
           # Commit and tag over the API rather than the git CLI, which has no
-          # credentials now that checkout does not persist them.
-          commitMode: github-api
+          # credentials now that checkout does not persist them. This is v2's
+          # default; it is spelled out because the AGENTS.md write-back
+          # invariant rests on it.
+          push-with-git-cli: false
         env:
+          # v2 hands the github-token input (default: the job token) to the
+          # version and publish commands itself, and throws when this
+          # variable is set to anything else. Both are the job token here;
+          # a custom token must replace this line, not sit beside it.
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # The registry refuses provenance from private source repositories
           # (E422) rather than publishing without the attestation, so the
