@@ -57,7 +57,7 @@ These are not preferences. Changes that break them will be rejected.
 - Workflows must never run `git commit` or `git push`, and the tag-derived
   flows never write versions back to a repository. The one authorized
   exception to write-back: `npm-changesets.yml` maintains its version pull
-  request and release tags through the GitHub API (`commitMode: github-api`)
+  request and release tags through the GitHub API (`push-with-git-cli: false`)
   — that write-back is Changesets' entire contract and the reason the flow
   exists, and API commits are signed by GitHub, which branch protection
   wants. Nothing may extend this exception to the git CLI.

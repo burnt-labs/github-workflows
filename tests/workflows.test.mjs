@@ -1409,7 +1409,28 @@ test("npm changesets flow publishes with OIDC and API commits only", () => {
   assert.match(validate.if, /workingDirectory != '\.'/);
   assert.match(validate.run, /repository root/);
   const publish = release.steps.find((step) => step.id === "changesets");
-  assert.equal(publish.with.commitMode, "github-api");
+  // changesets/action v2 names: it throws on the v1 names and on
+  // commitMode before running anything, so pin the exact key set.
+  assert.match(publish.uses, /^changesets\/action@[0-9a-f]{40}$/);
+  assert.match(source, /changesets\/action@[0-9a-f]{40} # v2\./);
+  assert.deepEqual(Object.keys(publish.with).sort(), [
+    "commit-message",
+    "pr-title",
+    "publish-script",
+    "push-with-git-cli",
+    "version-script",
+  ]);
+  assert.equal(publish.with["pr-title"], "${{ inputs.pr-title }}");
+  assert.equal(publish.with["commit-message"], "${{ inputs.pr-commit }}");
+  assert.equal(publish.with["version-script"], "${{ inputs.version-command }}");
+  assert.equal(publish.with["publish-script"], "${{ inputs.publish-command }}");
+  // API pushes only: the git CLI has no credentials (checkout does not
+  // persist them), and AGENTS.md allows no git CLI write-back.
+  assert.equal(publish.with["push-with-git-cli"], false);
+  // v2 throws when GITHUB_TOKEN differs from the github-token input, whose
+  // default is the job token.
+  assert.equal(publish.with["github-token"], undefined);
+  assert.equal(publish.env.GITHUB_TOKEN, "${{ secrets.GITHUB_TOKEN }}");
   // A stale run — one whose branch has already moved on — must stand down
   // rather than force-update the version pull request backwards.
   assert.equal(publish.if, "steps.freshness.outputs.stale == 'false'");
