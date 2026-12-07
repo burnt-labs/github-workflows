@@ -32,7 +32,10 @@ export function bumpFromCommits(messages = []) {
   for (const message of messages) {
     if (typeof message !== "string" || message.trim() === "") continue;
 
-    const [subject, ...rest] = message.split("\n");
+    // `git log --format=%B%x00` ends every entry with a newline, so each
+    // record after the first starts with one. Without trimming it the subject
+    // is that empty first line, and every commit but the newest is a patch.
+    const [subject, ...rest] = message.trimStart().split("\n");
     const body = rest.join("\n");
 
     // `BREAKING CHANGE:` / `BREAKING-CHANGE:` in a footer, per the spec.
