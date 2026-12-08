@@ -993,3 +993,10 @@ failures above persisted.
 Encode new invariants as tests in `tests/`. The existing tests assert things
 like "no workflow creates commits" and "every action is SHA-pinned" precisely
 because those are easy to regress and quiet when they break.
+
+## Learned rules
+
+<!-- tribunal:learned-rules:start -->
+- Validate distribution output names after expanding `{tag}` and before writing any files; reject duplicate names and collisions with `SHA256SUMS` or `BINARIES-SHA256SUMS`, even when the unexpanded templates passed policy validation.
+- Reject JSONC policy input when `jsonc-parser` reports any parse errors; a recovered parse tree is not proof of valid input. Cover concatenated documents and truncated objects in parser regression tests.
+<!-- tribunal:learned-rules:end -->
