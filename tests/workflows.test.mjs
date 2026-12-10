@@ -1159,10 +1159,12 @@ test("npm promotes next before latest", () => {
     "quality",
     "metadata",
     "create-releases",
+    "metadata-reselected",
+    "create-releases-reselected",
   ]);
   assert.equal(
     workflow.jobs["publish-release-automatic"].if,
-    "!cancelled() && needs.create-releases.result == 'success' && fromJSON(needs.quality.outputs.npm-policy).promotionMode == 'automatic'",
+    "!cancelled() && fromJSON(needs.quality.outputs.npm-policy).promotionMode == 'automatic' && ((needs.create-releases.result == 'success' && needs.create-releases.outputs.shipped == 'false') || needs.create-releases-reselected.result == 'success')",
   );
   assert.match(source, /candidateDistTag/);
   assert.match(source, /releaseDistTag/);
@@ -1267,6 +1269,392 @@ test("npm release rejects tags from another namespace", (t) => {
         new RegExp(`version=${version}`),
       );
     }
+  }
+});
+
+// A stand-in `gh` and `npm` for the release steps below. `gh` logs every
+// call and answers the few it is asked: the release list (drafts included,
+// as tab-separated rows, or stable tags only), a PATCH that reports whether
+// the release is still a draft, and creates and edits that succeed.
+function fakeReleaseTools(root) {
+  const bin = path.join(root, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(
+    path.join(bin, "gh"),
+    `#!/usr/bin/env bash
+printf '%s\\n' "$*" >> "$GH_LOG"
+case "$*" in
+  "api --paginate "*"@tsv"*) printf '%s' "\${RELEASES_TSV:-}" ;;
+  "api --paginate "*) printf '%s' "\${STABLE_TAGS:-}" ;;
+  "api -X PATCH "*) echo "\${PATCH_DRAFT:-true}" ;;
+  "release view "*) exit 1 ;;
+  "release create "*|"release edit "*) ;;
+  *) echo "unexpected gh $*" >&2; exit 2 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  fs.writeFileSync(
+    path.join(bin, "npm"),
+    `#!/usr/bin/env bash
+if [ -n "\${NPM_ERROR:-}" ]; then echo "$NPM_ERROR" >&2; exit 1; fi
+printf '%s' "\${NPM_VERSIONS:-[]}"
+`,
+    { mode: 0o755 },
+  );
+  return bin;
+}
+
+function runReleaseStep(t, run, env) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "npm-release-step-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const bin = fakeReleaseTools(root);
+  const ghLog = path.join(root, "gh.log");
+  const output = path.join(root, "output");
+  fs.writeFileSync(ghLog, "");
+  fs.writeFileSync(output, "");
+  const result = spawnSync("bash", ["-euo", "pipefail", "-c", run], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      PATH: `${bin}${path.delimiter}${process.env.PATH}`,
+      RUNNER_TEMP: root,
+      GITHUB_OUTPUT: output,
+      GITHUB_REPOSITORY: "burnt-labs/example",
+      GITHUB_SHA: "b".repeat(40),
+      GH_LOG: ghLog,
+      ...env,
+    },
+  });
+  return {
+    ...result,
+    calls: fs.readFileSync(ghLog, "utf8").split("\n").filter(Boolean),
+    output: fs.readFileSync(output, "utf8"),
+  };
+}
+
+const releaseRows = (rows) =>
+  rows
+    .map(([id, tag, draft, name = tag]) => `${id}\t${tag}\t${draft}\t${name}\n`)
+    .join("");
+
+function createReleasesStep() {
+  const workflow = parse(fs.readFileSync(`${directory}/npm-main.yml`, "utf8"));
+  return workflow.jobs["create-releases"].steps.find(
+    (step) => step.id === "releases",
+  ).run;
+}
+
+const draftEnv = {
+  RELEASE_PREFIX: "types",
+  CANDIDATE_TAG: "types-v0.8.0-rc.12",
+  RELEASE_TAG: "types-v0.8.0",
+  PACKAGE_NAME: "@burnt-labs/example",
+  PACKAGE_VERSION: "0.8.0-rc.12",
+  FINAL_PASS: "false",
+};
+
+test("npm second pass repeats the first exactly", () => {
+  // The reselected jobs exist only for a version that shipped while the
+  // candidate built. They must derive, publish and draft exactly as the
+  // first pass does, or the rare path drifts from the tested one.
+  const workflow = parse(fs.readFileSync(`${directory}/npm-main.yml`, "utf8"));
+  const jobs = workflow.jobs;
+  assert.deepEqual(jobs["metadata-reselected"].steps, jobs.metadata.steps);
+  assert.deepEqual(jobs["metadata-reselected"].outputs, jobs.metadata.outputs);
+  assert.deepEqual(
+    jobs["metadata-reselected"].defaults,
+    jobs.metadata.defaults,
+  );
+  assert.equal(
+    jobs["metadata-reselected"].if,
+    "needs.create-releases.outputs.shipped == 'true'",
+  );
+  assert.deepEqual(
+    jobs["create-releases-reselected"].steps,
+    jobs["create-releases"].steps,
+  );
+  assert.deepEqual(
+    Object.keys(jobs["create-releases-reselected"].env),
+    Object.keys(jobs["create-releases"].env),
+  );
+  assert.equal(jobs["create-releases"].env.FINAL_PASS, "false");
+  assert.equal(jobs["create-releases-reselected"].env.FINAL_PASS, "true");
+  for (const name of ["CANDIDATE_TAG", "RELEASE_TAG"]) {
+    assert.match(
+      jobs["create-releases-reselected"].env[name],
+      /needs\.metadata-reselected\.outputs/,
+    );
+  }
+  assert.equal(
+    jobs["publish-candidate-reselected"].uses,
+    jobs["publish-candidate"].uses,
+  );
+  assert.deepEqual(jobs["publish-candidate-reselected"].with, {
+    ...jobs["publish-candidate"].with,
+    version: "${{ needs.metadata-reselected.outputs.candidate-version }}",
+  });
+  // Automatic promotion publishes whichever version was drafted.
+  assert.equal(
+    jobs["publish-release-automatic"].with.version,
+    "${{ needs.metadata-reselected.outputs.release-version || needs.metadata.outputs.release-version }}",
+  );
+});
+
+test("npm edits a release only while it is a draft", (t) => {
+  const run = createReleasesStep();
+
+  // A draft for this version exists: it is retargeted by id, never by a tag
+  // lookup that could also find a published release.
+  let result = runReleaseStep(t, run, {
+    ...draftEnv,
+    RELEASE_TAG: "types-v0.8.0",
+    RELEASES_TSV: releaseRows([
+      [41, "types-v0.8.0", true],
+      [40, "types-v0.7.0", false],
+    ]),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.output, "shipped=false\n");
+  assert.ok(
+    result.calls.some((call) =>
+      call.startsWith(
+        `api -X PATCH repos/burnt-labs/example/releases/41 -f target_commitish=${"b".repeat(40)} -f name=types-v0.8.0 `,
+      ),
+    ),
+    result.calls.join("\n"),
+  );
+  assert.ok(
+    !result.calls.some((call) => call.startsWith("release edit types-v0.8.0 ")),
+  );
+  assert.ok(
+    result.calls.some((call) =>
+      call.startsWith("release create types-v0.8.0-rc.12 "),
+    ),
+  );
+
+  // Ordering 1: the maintainer published A's 0.8.0 before this run read the
+  // tags, so metadata already derived 0.8.1. That is a new draft, and nothing
+  // touches the shipped release.
+  result = runReleaseStep(t, run, {
+    ...draftEnv,
+    CANDIDATE_TAG: "types-v0.8.1-rc.12",
+    RELEASE_TAG: "types-v0.8.1",
+    RELEASES_TSV: releaseRows([[41, "types-v0.8.0", false]]),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.output, "shipped=false\n");
+  assert.ok(
+    result.calls.some((call) =>
+      /^release create types-v0\.8\.1 .*--draft/.test(call),
+    ),
+    result.calls.join("\n"),
+  );
+  assert.ok(
+    !result.calls.some((call) => /PATCH|DELETE|release edit/.test(call)),
+  );
+
+  // Ordering 2: the maintainer published A's 0.8.0 while this run built its
+  // candidate for the same version. Nothing is edited or created — not the
+  // shipped release, not a candidate for a shipped version — and the run
+  // hands over to the second pass.
+  result = runReleaseStep(t, run, {
+    ...draftEnv,
+    RELEASES_TSV: releaseRows([
+      [41, "types-v0.8.0", false],
+      [40, "types-v0.7.0", false],
+    ]),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.output, "shipped=true\n");
+  assert.equal(result.calls.length, 1, result.calls.join("\n"));
+  assert.match(result.stdout, /::warning::types-v0\.8\.0 was published/);
+
+  // The same thing on the second pass fails rather than looping.
+  result = runReleaseStep(t, run, {
+    ...draftEnv,
+    FINAL_PASS: "true",
+    RELEASES_TSV: releaseRows([[41, "types-v0.8.0", false]]),
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /::error::types-v0\.8\.0 was published/);
+  assert.equal(result.calls.length, 1, result.calls.join("\n"));
+
+  // Published between the read and the edit: GitHub has no compare-and-swap,
+  // so the edit's own answer is checked and the run fails loudly.
+  result = runReleaseStep(t, run, {
+    ...draftEnv,
+    RELEASES_TSV: releaseRows([[41, "types-v0.8.0", true]]),
+    PATCH_DRAFT: "false",
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stdout, /::error::types-v0\.8\.0 was published while/);
+});
+
+test("npm marks the drafts the new draft supersedes", (t) => {
+  // From the review: at 0.8.0, a fix drafts 0.8.1, then a feature drafts
+  // 0.9.0. The 0.8.1 draft is retitled, never deleted: the draft flag read
+  // at the start of the step can be stale by the time anything acts on it,
+  // and deleting on a stale flag could delete a published release.
+  const result = runReleaseStep(t, createReleasesStep(), {
+    ...draftEnv,
+    CANDIDATE_TAG: "types-v0.9.0-rc.13",
+    RELEASE_TAG: "types-v0.9.0",
+    RELEASES_TSV: releaseRows([
+      [44, "types-v1.0.0", true],
+      [43, "types-v0.8.1", true, "types-v0.8.1"],
+      [46, "types-v0.8.2", true, "types-v0.8.2 (superseded by types-v0.9.0)"],
+      [42, "types-v0.8.1-rc.12", false],
+      [39, "v0.1.80", true],
+      [38, "types-v0.8.0", false],
+      [37, "types-v0.10.0-beta", true],
+    ]),
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(
+    !result.calls.some((call) => call.includes("DELETE")),
+    "nothing is ever deleted",
+  );
+  // Only the older draft in this namespace that is not already marked. Not
+  // the Worker's draft, not a non-strict tag, not a published release, and
+  // not a newer draft, which is reported instead.
+  const marks = result.calls.filter((call) => call.includes("(superseded by"));
+  assert.deepEqual(marks, [
+    "api -X PATCH repos/burnt-labs/example/releases/43 -f name=types-v0.8.1 (superseded by types-v0.9.0) --jq .draft",
+  ]);
+  assert.match(result.stdout, /::warning::Draft types-v1\.0\.0 is newer/);
+  // The new draft exists before anything is marked.
+  const create = result.calls.findIndex((call) =>
+    /^release create types-v0\.9\.0 .*--draft/.test(call),
+  );
+  assert.ok(create >= 0 && create < result.calls.indexOf(marks[0]));
+
+  // Published in the meantime: the title is still true, and the run says
+  // what happened rather than failing a candidate that already shipped.
+  const raced = runReleaseStep(t, createReleasesStep(), {
+    ...draftEnv,
+    CANDIDATE_TAG: "types-v0.9.0-rc.13",
+    RELEASE_TAG: "types-v0.9.0",
+    RELEASES_TSV: releaseRows([[43, "types-v0.8.1", true]]),
+    PATCH_DRAFT: "false",
+  });
+  assert.equal(raced.status, 0, raced.stderr);
+  assert.match(
+    raced.stdout,
+    /::warning::types-v0\.8\.1 was published while it was being marked/,
+  );
+
+  // 0.10.0 sorts above 0.9.0 numerically, not as text.
+  const numeric = runReleaseStep(t, createReleasesStep(), {
+    ...draftEnv,
+    CANDIDATE_TAG: "types-v0.10.0-rc.14",
+    RELEASE_TAG: "types-v0.10.0",
+    RELEASES_TSV: releaseRows([[45, "types-v0.9.0", true]]),
+  });
+  assert.equal(numeric.status, 0, numeric.stderr);
+  assert.ok(
+    numeric.calls.some((call) =>
+      call.startsWith(
+        "api -X PATCH repos/burnt-labs/example/releases/45 -f name=types-v0.9.0 (superseded by types-v0.10.0)",
+      ),
+    ),
+    numeric.calls.join("\n"),
+  );
+});
+
+test("npm never moves the release dist-tag backward", (t) => {
+  const workflow = parse(
+    fs.readFileSync(`${directory}/npm-publish.yml`, "utf8"),
+  );
+  const job = workflow.jobs.publish;
+  const guard = job.steps.find(
+    (step) => step.name === "Refuse to move the release dist-tag backward",
+  );
+  const publish = job.steps.findIndex((step) =>
+    String(step.run ?? "").startsWith("npm publish"),
+  );
+  assert.ok(guard, "the release publish must be guarded");
+  assert.ok(job.steps.indexOf(guard) < publish);
+  assert.match(guard.if, /steps\.existing\.outputs\.exists == 'false'/);
+  assert.match(
+    guard.if,
+    /inputs\.dist-tag == fromJSON\(inputs\.npm-policy\)\.releaseDistTag/,
+  );
+  // Every release publish in the repository shares one queue, so no other
+  // release can land between the check and `npm publish`; candidates do not
+  // wait on it.
+  assert.equal(
+    job.concurrency.group,
+    "${{ inputs.dist-tag == fromJSON(inputs.npm-policy).releaseDistTag && 'burnt-npm-release-dist-tag' || format('burnt-npm-publish-{0}-{1}', github.run_id, inputs.dist-tag) }}",
+  );
+  assert.equal(job.concurrency["cancel-in-progress"], false);
+
+  const env = {
+    PACKAGE_NAME: "@burnt-labs/example",
+    DIST_TAG: "latest",
+    RELEASE_PREFIX: "types",
+  };
+  for (const [label, caseEnv, status] of [
+    // From the review: 0.9.0 is published, then the 0.8.1 draft.
+    [
+      "older than a published GitHub release",
+      {
+        VERSION: "0.8.1",
+        STABLE_TAGS: "types-v0.9.0\ntypes-v0.8.1\ntypes-v0.8.0\n",
+      },
+      1,
+    ],
+    [
+      "older than a version on the registry",
+      {
+        VERSION: "0.8.1",
+        STABLE_TAGS: "types-v0.8.1\n",
+        NPM_VERSIONS: '["0.8.0","0.9.0"]',
+      },
+      1,
+    ],
+    [
+      "numeric, not textual, order",
+      { VERSION: "0.9.0", STABLE_TAGS: "types-v0.10.0\n" },
+      1,
+    ],
+    [
+      "the newest release",
+      {
+        VERSION: "0.9.0",
+        STABLE_TAGS: "types-v0.9.0\ntypes-v0.8.0\n",
+        NPM_VERSIONS: '["0.8.0","0.9.0-rc.3","1.0.0-rc.1"]',
+      },
+      0,
+    ],
+    [
+      "other namespaces do not count",
+      { VERSION: "0.9.0", STABLE_TAGS: "v1.4.0\nweb-v2.0.0\ntypes-v0.9.0\n" },
+      0,
+    ],
+    [
+      "a registry with one version answers with a string",
+      { VERSION: "0.9.0", NPM_VERSIONS: '"0.8.0"' },
+      0,
+    ],
+    [
+      "a package that was never published",
+      { VERSION: "0.1.0", NPM_ERROR: "npm error code E404" },
+      0,
+    ],
+    [
+      "an unreadable registry",
+      { VERSION: "0.9.0", NPM_ERROR: "npm error code ETIMEDOUT" },
+      1,
+    ],
+  ]) {
+    const result = runReleaseStep(t, guard.run, { ...env, ...caseEnv });
+    assert.equal(
+      result.status,
+      status,
+      `${label}: ${result.stdout}${result.stderr}`,
+    );
+    if (status === 1) assert.match(result.stdout, /::error::/, label);
   }
 });
 

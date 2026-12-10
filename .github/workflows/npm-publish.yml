@@ -29,6 +29,17 @@ jobs:
   publish:
     name: Publish ${{ inputs.dist-tag }}
     runs-on: ubicloud-standard-4
+    # Publishes to the release dist-tag queue behind one another, across every
+    # run in the repository: the newest-version check below is only sound if
+    # no other release publish can land between it and `npm publish`. The
+    # caller's own concurrency cannot do this, because callers group
+    # promotions per tag. Candidate publishes keep a group of their own.
+    # GitHub keeps one pending run per group, so a third overlapping release
+    # publish cancels the queued one; that run shows as cancelled and moves
+    # nothing, and re-running it later is safe.
+    concurrency:
+      group: ${{ inputs.dist-tag == fromJSON(inputs.npm-policy).releaseDistTag && 'burnt-npm-release-dist-tag' || format('burnt-npm-publish-{0}-{1}', github.run_id, inputs.dist-tag) }}
+      cancel-in-progress: false
     outputs:
       package-name: ${{ steps.package.outputs.name }}
       package-version: ${{ inputs.version }}
@@ -110,6 +121,61 @@ jobs:
             echo "exists=true" >> "$GITHUB_OUTPUT"
           else
             echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Refuse to move the release dist-tag backward
+        # `npm publish --tag latest` moves latest to whatever it publishes,
+        # older or not, and trusted publishing cannot move a dist-tag back
+        # afterwards. So a release publish goes ahead only when its version is
+        # the newest this package has shipped, by both records: stable GitHub
+        # releases in this flow's namespace (a release published after this
+        # one counts the moment it is published, before its own run reaches
+        # npm) and the versions already on the registry.
+        if: >-
+          steps.existing.outputs.exists == 'false' &&
+          inputs.dist-tag == fromJSON(inputs.npm-policy).releaseDistTag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_NAME: ${{ steps.package.outputs.name }}
+          VERSION: ${{ inputs.version }}
+          DIST_TAG: ${{ inputs.dist-tag }}
+          RELEASE_PREFIX: ${{ fromJSON(inputs.npm-policy).releasePrefix }}
+        run: |
+          tag_prefix=""
+          if [ -n "$RELEASE_PREFIX" ]; then tag_prefix="${RELEASE_PREFIX}-"; fi
+          : > "$RUNNER_TEMP/released-versions.txt"
+
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+            > "$RUNNER_TEMP/release-tags.txt"
+          while read -r tag; do
+            # The prefix is a validated lowercase slug, so interpolating it
+            # into the pattern cannot change the pattern's shape.
+            if [[ "$tag" =~ ^${tag_prefix}v([0-9]+\.[0-9]+\.[0-9]+)$ ]]; then
+              echo "${BASH_REMATCH[1]}" >> "$RUNNER_TEMP/released-versions.txt"
+            fi
+          done < "$RUNNER_TEMP/release-tags.txt"
+
+          # A package that was never published is a 404, which is fine; any
+          # other failure to read the registry stops the publish.
+          if npm view "$PACKAGE_NAME" versions --json --registry https://registry.npmjs.org \
+            > "$RUNNER_TEMP/npm-versions.json" 2> "$RUNNER_TEMP/npm-view.log"; then
+            node -e '
+              const fs = require("node:fs");
+              const versions = [].concat(JSON.parse(fs.readFileSync(process.argv[1], "utf8")));
+              for (const version of versions) {
+                if (/^\d+\.\d+\.\d+$/.test(version)) console.log(version);
+              }
+            ' "$RUNNER_TEMP/npm-versions.json" >> "$RUNNER_TEMP/released-versions.txt"
+          elif ! grep -q E404 "$RUNNER_TEMP/npm-view.log"; then
+            cat "$RUNNER_TEMP/npm-view.log" >&2
+            echo "::error::Could not read the published versions of $PACKAGE_NAME."
+            exit 1
+          fi
+
+          newest="$(printf '%s\n' "$VERSION" | cat - "$RUNNER_TEMP/released-versions.txt" | sort -V | tail -n 1)"
+          if [ "$newest" != "$VERSION" ]; then
+            echo "::error::$PACKAGE_NAME@$VERSION is older than $newest, which has already been released. Publishing it would move $DIST_TAG back to it, so it was not published."
+            exit 1
           fi
       - name: Publish with provenance when the source is public
         if: steps.existing.outputs.exists == 'false'

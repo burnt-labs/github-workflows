@@ -840,6 +840,36 @@ Each push to main produces:
 - `automatic` — the main flow deploys the release target and marks the draft
   published in the same run.
 
+The npm flow keeps two more rules, because under `manual` a draft can be
+published at any moment, including mid-run, and `npm publish --tag latest`
+moves `latest` to whatever it publishes, older or not:
+
+- **A draft is only ever edited while it is a draft.** `create-releases` reads
+  every release once and updates its draft by id. If the version shipped while
+  the candidate built, it leaves the published release untouched, and
+  `metadata-reselected`, `publish-candidate-reselected` and
+  `create-releases-reselected` derive the version again from the release that
+  just shipped and publish and draft that one. They repeat the first pass, and
+  a test holds their steps equal. A second collision fails the run instead of
+  looping. GitHub has no compare-and-swap on releases, so a publish landing in
+  the instant between the read and the edit is caught from the edit's response
+  and fails loudly.
+- **Superseded drafts are marked, and `latest` never moves backward.** Once
+  its own draft exists, `create-releases` retitles every older draft in its
+  namespace `<tag> (superseded by <new tag>)`: this commit contains theirs. It
+  never deletes one. A draft can be published between the step's read and any
+  later call, and deleting on that stale draft flag could delete a published
+  release; a retitle stays true either way. Publishing a superseded draft
+  anyway is stopped at npm: `npm-publish.yml` refuses a release dist-tag
+  publish whose version is older than any stable GitHub release in the
+  namespace or any version already on the registry, and every release
+  dist-tag publish in the repository waits in one concurrency group, so no
+  other release can land between that check and `npm publish`. Callers group
+  promotions per tag, which is why the queue lives here. GitHub keeps one
+  pending run per group, so a third overlapping release publish cancels the
+  queued one. That run shows as cancelled, has moved nothing, and can be
+  re-run. Superseded drafts accumulate until someone deletes them by hand.
+
 ## Where the release target is previewed
 
 By default every push to main uploads a release-target preview at 0% traffic, so
