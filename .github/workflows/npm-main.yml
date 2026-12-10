@@ -119,55 +119,226 @@ jobs:
     runs-on: ubicloud-standard-2
     permissions:
       contents: write
+    outputs:
+      shipped: ${{ steps.releases.outputs.shipped }}
+    # The steps read only these, so the second pass below can run the same
+    # steps against its own metadata. A test holds the two jobs' steps equal.
+    env:
+      CANDIDATE_TAG: ${{ needs.metadata.outputs.candidate-tag }}
+      RELEASE_TAG: ${{ needs.metadata.outputs.release-tag }}
+      RELEASE_PREFIX: ${{ fromJSON(needs.quality.outputs.npm-policy).releasePrefix }}
+      PACKAGE_NAME: ${{ needs.publish-candidate.outputs.package-name }}
+      PACKAGE_VERSION: ${{ needs.publish-candidate.outputs.package-version }}
+      FINAL_PASS: "false"
     steps:
-      - env:
+      - id: releases
+        name: Record the candidate and draft the release
+        env:
           GH_TOKEN: ${{ github.token }}
-          CANDIDATE_TAG: ${{ needs.metadata.outputs.candidate-tag }}
-          RELEASE_TAG: ${{ needs.metadata.outputs.release-tag }}
-          PACKAGE_NAME: ${{ needs.publish-candidate.outputs.package-name }}
-          PACKAGE_VERSION: ${{ needs.publish-candidate.outputs.package-version }}
         run: |
+          tag_prefix=""
+          if [ -n "$RELEASE_PREFIX" ]; then tag_prefix="${RELEASE_PREFIX}-"; fi
+          release_version="${RELEASE_TAG#"$tag_prefix"v}"
+
+          # Every release, drafts included (this job's contents: write sees
+          # them), read once to a file so a failed read fails the step instead
+          # of vanishing into a pipeline.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | [.id, .tag_name, .draft] | @tsv' > "$RUNNER_TEMP/releases.tsv"
+
+          # A maintainer can publish the draft for this version while this run
+          # builds its candidate. Then the version has shipped from another
+          # commit: editing it would rewrite published notes to describe a
+          # commit its tag does not point at, and this commit would have no
+          # draft at all. Leave it alone and say so; the jobs below derive the
+          # version again from the release that just shipped. A second pass
+          # finding the same thing fails instead of looping.
+          draft_id=""
+          while IFS=$'\t' read -r id tag draft; do
+            [ "$tag" = "$RELEASE_TAG" ] || continue
+            if [ "$draft" = "true" ]; then
+              draft_id="$id"
+              continue
+            fi
+            if [ "$FINAL_PASS" = "true" ]; then
+              echo "::error::$RELEASE_TAG was published while this run was re-deriving its version. Nothing was drafted for $GITHUB_SHA; re-run the workflow."
+              exit 1
+            fi
+            echo "::warning::$RELEASE_TAG was published while this run built its candidate. It is left as published; the version is derived again from it."
+            echo "shipped=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          done < "$RUNNER_TEMP/releases.tsv"
+          echo "shipped=false" >> "$GITHUB_OUTPUT"
+
           cat > "$RUNNER_TEMP/notes.md" <<EOF
           ## npm release candidate
 
           - Package: \`$PACKAGE_NAME@$PACKAGE_VERSION\`
           - npm: https://www.npmjs.com/package/$PACKAGE_NAME/v/$PACKAGE_VERSION
-          - Commit: \`${{ github.sha }}\`
+          - Commit: \`$GITHUB_SHA\`
           EOF
-          if gh release view "$CANDIDATE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release edit "$CANDIDATE_TAG" \
-              --repo "${{ github.repository }}" \
-              --title "$CANDIDATE_TAG" \
-              --notes-file "$RUNNER_TEMP/notes.md"
-          else
-            gh release create "$CANDIDATE_TAG" \
-              --repo "${{ github.repository }}" \
-              --target "${{ github.sha }}" \
-              --prerelease \
-              --title "$CANDIDATE_TAG" \
-              --notes-file "$RUNNER_TEMP/notes.md"
-          fi
-          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release edit "$RELEASE_TAG" \
-              --repo "${{ github.repository }}" \
-              --target "${{ github.sha }}" \
-              --title "$RELEASE_TAG" \
-              --notes-file "$RUNNER_TEMP/notes.md"
+
+          # The draft first, straight after the read above, to keep the window
+          # in which a publish can slip between them as short as possible.
+          # Edited by id, never by tag: a tag lookup also finds published
+          # releases. GitHub has no compare-and-swap for releases, so the
+          # response is checked too, and the one residual interleaving fails
+          # loudly rather than passing as a normal update.
+          if [ -n "$draft_id" ]; then
+            still_draft="$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$draft_id" \
+              -f target_commitish="$GITHUB_SHA" \
+              -f name="$RELEASE_TAG" \
+              -F body=@"$RUNNER_TEMP/notes.md" \
+              --jq .draft)"
+            if [ "$still_draft" != "true" ]; then
+              echo "::error::$RELEASE_TAG was published while this run updated it. Its notes now describe $GITHUB_SHA, which its tag may not point at; correct them by hand."
+              exit 1
+            fi
           else
             gh release create "$RELEASE_TAG" \
-              --repo "${{ github.repository }}" \
-              --target "${{ github.sha }}" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
               --draft \
               --title "$RELEASE_TAG" \
               --notes-file "$RUNNER_TEMP/notes.md"
           fi
 
-  publish-release-automatic:
-    needs: [quality, metadata, create-releases]
-    if: >-
-      !cancelled() &&
-      needs.create-releases.result == 'success' &&
-      fromJSON(needs.quality.outputs.npm-policy).promotionMode == 'automatic'
+          if gh release view "$CANDIDATE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$CANDIDATE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$CANDIDATE_TAG" \
+              --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$CANDIDATE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --title "$CANDIDATE_TAG" \
+              --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+
+          # Retire every older draft in this namespace. This commit contains
+          # theirs, so the draft above supersedes them; left in place, each one
+          # stays publishable and publishing it would try to move the release
+          # dist-tag backward. A newer draft than this one should not exist and
+          # is left for a human. Drafts carry no git tag, so deleting the
+          # release deletes nothing else.
+          while IFS=$'\t' read -r id tag draft; do
+            [ "$draft" = "true" ] || continue
+            [ "$tag" != "$RELEASE_TAG" ] || continue
+            # The prefix is a validated lowercase slug, so interpolating it
+            # into the pattern cannot change the pattern's shape.
+            [[ "$tag" =~ ^${tag_prefix}v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+            version="${tag#"$tag_prefix"v}"
+            newest="$(printf '%s\n%s\n' "$version" "$release_version" | sort -V | tail -n 1)"
+            if [ "$newest" = "$release_version" ]; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" > /dev/null
+              echo "Retired draft $tag, superseded by $RELEASE_TAG."
+            else
+              echo "::warning::Draft $tag is newer than $RELEASE_TAG and was left in place."
+            fi
+          done < "$RUNNER_TEMP/releases.tsv"
+
+  # The second pass. It runs only when create-releases found that its version
+  # shipped while the candidate built: the stable release tags now include it,
+  # so these jobs derive the next version from it and publish and draft that
+  # instead. They repeat metadata, publish-candidate and create-releases
+  # exactly; a test holds the steps equal.
+  metadata-reselected:
+    needs: [quality, create-releases]
+    if: needs.create-releases.outputs.shipped == 'true'
+    runs-on: ubicloud-standard-2
+    defaults:
+      run:
+        working-directory: ${{ fromJSON(needs.quality.outputs.npm-policy).workingDirectory }}
+    outputs:
+      candidate-tag: ${{ steps.metadata.outputs.candidate-tag }}
+      candidate-version: ${{ steps.versions.outputs.candidate-version }}
+      release-tag: ${{ steps.metadata.outputs.release-tag }}
+      release-version: ${{ steps.versions.outputs.release-version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # `conventional` reads the commits since the last release tag, which
+          # needs history and the tags themselves. Shallow by default, so this
+          # is explicit; `patch` does not read commits and does not care.
+          fetch-depth: 0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: burnt-labs/github-workflows
+          ref: 4a48bd6db8f94db2ea132bac0bb34bb382bbcad0 # unreleased
+          path: .burnt-workflows
+      - name: Read stable release tags
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --paginate "repos/${{ github.repository }}/releases?per_page=100" \
+            --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' \
+            > "$RUNNER_TEMP/release-tags.txt"
+      - name: Read commits since the last release
+        env:
+          RELEASE_PREFIX: ${{ fromJSON(needs.quality.outputs.npm-policy).releasePrefix }}
+          VERSION_STRATEGY: ${{ fromJSON(needs.quality.outputs.npm-policy).versionStrategy }}
+        run: |
+          : > "$RUNNER_TEMP/commit-messages.txt"
+          if [ "$VERSION_STRATEGY" != "conventional" ]; then
+            exit 0
+          fi
+          # The newest stable tag IN THIS FLOW'S NAMESPACE that exists in this
+          # clone. Filtering by prefix matters in a repository with more than
+          # one release flow: without it, the newest stable release is whatever
+          # another flow cut last — a Worker deploy, say — and the commit range
+          # read here would start there instead of at the package's own last
+          # release. A tag named by a release but never pushed as a git ref
+          # would otherwise make `git log` fail; fall back to the whole
+          # history, which is correct for a first release and merely verbose
+          # afterwards.
+          tag_prefix=""
+          if [ -n "$RELEASE_PREFIX" ]; then tag_prefix="${RELEASE_PREFIX}-"; fi
+          last=""
+          while read -r tag; do
+            [ -n "$tag" ] || continue
+            # The prefix is a validated lowercase slug, so interpolating it
+            # into the pattern cannot change the pattern's shape.
+            if [[ ! "$tag" =~ ^${tag_prefix}v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              continue
+            fi
+            if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
+              last="$tag"
+              break
+            fi
+          done < "$RUNNER_TEMP/release-tags.txt"
+          if [ -n "$last" ]; then
+            git log --format=%B%x00 "$last..HEAD" > "$RUNNER_TEMP/commit-messages.txt"
+          else
+            git log --format=%B%x00 > "$RUNNER_TEMP/commit-messages.txt"
+          fi
+      - id: metadata
+        env:
+          GITHUB_RUN_NUMBER: ${{ github.run_number }}
+          RELEASE_PREFIX: ${{ fromJSON(needs.quality.outputs.npm-policy).releasePrefix }}
+          VERSION_FILE: ${{ fromJSON(needs.quality.outputs.npm-policy).versionFile }}
+          VERSION_STRATEGY: ${{ fromJSON(needs.quality.outputs.npm-policy).versionStrategy }}
+          COMMIT_MESSAGES_FILE: ${{ runner.temp }}/commit-messages.txt
+        run: |
+          RELEASE_TAGS="$(cat "$RUNNER_TEMP/release-tags.txt")" \
+            node "$GITHUB_WORKSPACE/.burnt-workflows/scripts/release-metadata.mjs"
+      - id: versions
+        # The tag carries the namespace; the npm version must not. Stripping
+        # only `v` would hand npm `types-v1.2.3-rc.4` as a version, which it
+        # rejects — so the configured prefix comes off with it.
+        env:
+          CANDIDATE_TAG: ${{ steps.metadata.outputs.candidate-tag }}
+          RELEASE_TAG: ${{ steps.metadata.outputs.release-tag }}
+          RELEASE_PREFIX: ${{ fromJSON(needs.quality.outputs.npm-policy).releasePrefix }}
+        run: |
+          tag_prefix=""
+          if [ -n "$RELEASE_PREFIX" ]; then tag_prefix="${RELEASE_PREFIX}-"; fi
+          echo "candidate-version=${CANDIDATE_TAG#"$tag_prefix"v}" >> "$GITHUB_OUTPUT"
+          echo "release-version=${RELEASE_TAG#"$tag_prefix"v}" >> "$GITHUB_OUTPUT"
+
+  publish-candidate-reselected:
+    needs: [quality, metadata-reselected]
     permissions:
       contents: read
       id-token: write
@@ -175,11 +346,156 @@ jobs:
     with:
       quality-policy: ${{ needs.quality.outputs.quality-policy }}
       npm-policy: ${{ needs.quality.outputs.npm-policy }}
-      version: ${{ needs.metadata.outputs.release-version }}
+      version: ${{ needs.metadata-reselected.outputs.candidate-version }}
+      dist-tag: ${{ fromJSON(needs.quality.outputs.npm-policy).candidateDistTag }}
+
+  create-releases-reselected:
+    needs: [quality, metadata-reselected, publish-candidate-reselected]
+    runs-on: ubicloud-standard-2
+    permissions:
+      contents: write
+    env:
+      CANDIDATE_TAG: ${{ needs.metadata-reselected.outputs.candidate-tag }}
+      RELEASE_TAG: ${{ needs.metadata-reselected.outputs.release-tag }}
+      RELEASE_PREFIX: ${{ fromJSON(needs.quality.outputs.npm-policy).releasePrefix }}
+      PACKAGE_NAME: ${{ needs.publish-candidate-reselected.outputs.package-name }}
+      PACKAGE_VERSION: ${{ needs.publish-candidate-reselected.outputs.package-version }}
+      FINAL_PASS: "true"
+    steps:
+      - id: releases
+        name: Record the candidate and draft the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag_prefix=""
+          if [ -n "$RELEASE_PREFIX" ]; then tag_prefix="${RELEASE_PREFIX}-"; fi
+          release_version="${RELEASE_TAG#"$tag_prefix"v}"
+
+          # Every release, drafts included (this job's contents: write sees
+          # them), read once to a file so a failed read fails the step instead
+          # of vanishing into a pipeline.
+          gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
+            --jq '.[] | [.id, .tag_name, .draft] | @tsv' > "$RUNNER_TEMP/releases.tsv"
+
+          # A maintainer can publish the draft for this version while this run
+          # builds its candidate. Then the version has shipped from another
+          # commit: editing it would rewrite published notes to describe a
+          # commit its tag does not point at, and this commit would have no
+          # draft at all. Leave it alone and say so; the jobs below derive the
+          # version again from the release that just shipped. A second pass
+          # finding the same thing fails instead of looping.
+          draft_id=""
+          while IFS=$'\t' read -r id tag draft; do
+            [ "$tag" = "$RELEASE_TAG" ] || continue
+            if [ "$draft" = "true" ]; then
+              draft_id="$id"
+              continue
+            fi
+            if [ "$FINAL_PASS" = "true" ]; then
+              echo "::error::$RELEASE_TAG was published while this run was re-deriving its version. Nothing was drafted for $GITHUB_SHA; re-run the workflow."
+              exit 1
+            fi
+            echo "::warning::$RELEASE_TAG was published while this run built its candidate. It is left as published; the version is derived again from it."
+            echo "shipped=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          done < "$RUNNER_TEMP/releases.tsv"
+          echo "shipped=false" >> "$GITHUB_OUTPUT"
+
+          cat > "$RUNNER_TEMP/notes.md" <<EOF
+          ## npm release candidate
+
+          - Package: \`$PACKAGE_NAME@$PACKAGE_VERSION\`
+          - npm: https://www.npmjs.com/package/$PACKAGE_NAME/v/$PACKAGE_VERSION
+          - Commit: \`$GITHUB_SHA\`
+          EOF
+
+          # The draft first, straight after the read above, to keep the window
+          # in which a publish can slip between them as short as possible.
+          # Edited by id, never by tag: a tag lookup also finds published
+          # releases. GitHub has no compare-and-swap for releases, so the
+          # response is checked too, and the one residual interleaving fails
+          # loudly rather than passing as a normal update.
+          if [ -n "$draft_id" ]; then
+            still_draft="$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$draft_id" \
+              -f target_commitish="$GITHUB_SHA" \
+              -f name="$RELEASE_TAG" \
+              -F body=@"$RUNNER_TEMP/notes.md" \
+              --jq .draft)"
+            if [ "$still_draft" != "true" ]; then
+              echo "::error::$RELEASE_TAG was published while this run updated it. Its notes now describe $GITHUB_SHA, which its tag may not point at; correct them by hand."
+              exit 1
+            fi
+          else
+            gh release create "$RELEASE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --draft \
+              --title "$RELEASE_TAG" \
+              --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+
+          if gh release view "$CANDIDATE_TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$CANDIDATE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --title "$CANDIDATE_TAG" \
+              --notes-file "$RUNNER_TEMP/notes.md"
+          else
+            gh release create "$CANDIDATE_TAG" \
+              --repo "$GITHUB_REPOSITORY" \
+              --target "$GITHUB_SHA" \
+              --prerelease \
+              --title "$CANDIDATE_TAG" \
+              --notes-file "$RUNNER_TEMP/notes.md"
+          fi
+
+          # Retire every older draft in this namespace. This commit contains
+          # theirs, so the draft above supersedes them; left in place, each one
+          # stays publishable and publishing it would try to move the release
+          # dist-tag backward. A newer draft than this one should not exist and
+          # is left for a human. Drafts carry no git tag, so deleting the
+          # release deletes nothing else.
+          while IFS=$'\t' read -r id tag draft; do
+            [ "$draft" = "true" ] || continue
+            [ "$tag" != "$RELEASE_TAG" ] || continue
+            # The prefix is a validated lowercase slug, so interpolating it
+            # into the pattern cannot change the pattern's shape.
+            [[ "$tag" =~ ^${tag_prefix}v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
+            version="${tag#"$tag_prefix"v}"
+            newest="$(printf '%s\n%s\n' "$version" "$release_version" | sort -V | tail -n 1)"
+            if [ "$newest" = "$release_version" ]; then
+              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" > /dev/null
+              echo "Retired draft $tag, superseded by $RELEASE_TAG."
+            else
+              echo "::warning::Draft $tag is newer than $RELEASE_TAG and was left in place."
+            fi
+          done < "$RUNNER_TEMP/releases.tsv"
+
+  publish-release-automatic:
+    needs:
+      - quality
+      - metadata
+      - create-releases
+      - metadata-reselected
+      - create-releases-reselected
+    # Whichever pass drafted the release. A skipped pass leaves its outputs
+    # empty, so the reselected version wins only when that pass ran.
+    if: >-
+      !cancelled() &&
+      fromJSON(needs.quality.outputs.npm-policy).promotionMode == 'automatic' &&
+      ((needs.create-releases.result == 'success' && needs.create-releases.outputs.shipped == 'false') ||
+      needs.create-releases-reselected.result == 'success')
+    permissions:
+      contents: read
+      id-token: write
+    uses: burnt-labs/github-workflows/.github/workflows/npm-publish.yml@d3096758fcd3e5bbc5a9622b8f1f5182b80aab86 # v1.7.0
+    with:
+      quality-policy: ${{ needs.quality.outputs.quality-policy }}
+      npm-policy: ${{ needs.quality.outputs.npm-policy }}
+      version: ${{ needs.metadata-reselected.outputs.release-version || needs.metadata.outputs.release-version }}
       dist-tag: ${{ fromJSON(needs.quality.outputs.npm-policy).releaseDistTag }}
 
   publish-github-release:
-    needs: [metadata, publish-release-automatic]
+    needs: [metadata, metadata-reselected, publish-release-automatic]
     if: >-
       !cancelled() &&
       needs.publish-release-automatic.result == 'success'
@@ -189,7 +505,7 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ needs.metadata.outputs.release-tag }}
+          RELEASE_TAG: ${{ needs.metadata-reselected.outputs.release-tag || needs.metadata.outputs.release-tag }}
           PACKAGE_NAME: ${{ needs.publish-release-automatic.outputs.package-name }}
           PACKAGE_VERSION: ${{ needs.publish-release-automatic.outputs.package-version }}
         run: |
