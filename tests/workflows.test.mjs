@@ -1275,7 +1275,7 @@ test("npm release rejects tags from another namespace", (t) => {
 // A stand-in `gh` and `npm` for the release steps below. `gh` logs every
 // call and answers the few it is asked: the release list (drafts included,
 // as tab-separated rows, or stable tags only), a PATCH that reports whether
-// the release is still a draft, and creates, edits and deletes that succeed.
+// the release is still a draft, and creates and edits that succeed.
 function fakeReleaseTools(root) {
   const bin = path.join(root, "bin");
   fs.mkdirSync(bin, { recursive: true });
@@ -1287,7 +1287,6 @@ case "$*" in
   "api --paginate "*"@tsv"*) printf '%s' "\${RELEASES_TSV:-}" ;;
   "api --paginate "*) printf '%s' "\${STABLE_TAGS:-}" ;;
   "api -X PATCH "*) echo "\${PATCH_DRAFT:-true}" ;;
-  "api -X DELETE "*) ;;
   "release view "*) exit 1 ;;
   "release create "*|"release edit "*) ;;
   *) echo "unexpected gh $*" >&2; exit 2 ;;
@@ -1335,7 +1334,9 @@ function runReleaseStep(t, run, env) {
 }
 
 const releaseRows = (rows) =>
-  rows.map(([id, tag, draft]) => `${id}\t${tag}\t${draft}\n`).join("");
+  rows
+    .map(([id, tag, draft, name = tag]) => `${id}\t${tag}\t${draft}\t${name}\n`)
+    .join("");
 
 function createReleasesStep() {
   const workflow = parse(fs.readFileSync(`${directory}/npm-main.yml`, "utf8"));
@@ -1400,7 +1401,7 @@ test("npm second pass repeats the first exactly", () => {
   );
 });
 
-test("npm drafts and retires releases only while they are drafts", (t) => {
+test("npm edits a release only while it is a draft", (t) => {
   const run = createReleasesStep();
 
   // A draft for this version exists: it is retargeted by id, never by a tag
@@ -1490,16 +1491,19 @@ test("npm drafts and retires releases only while they are drafts", (t) => {
   assert.match(result.stdout, /::error::types-v0\.8\.0 was published while/);
 });
 
-test("npm retires drafts the new draft supersedes", (t) => {
+test("npm marks the drafts the new draft supersedes", (t) => {
   // From the review: at 0.8.0, a fix drafts 0.8.1, then a feature drafts
-  // 0.9.0. Left in place, the 0.8.1 draft stays publishable after 0.9.0.
+  // 0.9.0. The 0.8.1 draft is retitled, never deleted: the draft flag read
+  // at the start of the step can be stale by the time anything acts on it,
+  // and deleting on a stale flag could delete a published release.
   const result = runReleaseStep(t, createReleasesStep(), {
     ...draftEnv,
     CANDIDATE_TAG: "types-v0.9.0-rc.13",
     RELEASE_TAG: "types-v0.9.0",
     RELEASES_TSV: releaseRows([
       [44, "types-v1.0.0", true],
-      [43, "types-v0.8.1", true],
+      [43, "types-v0.8.1", true, "types-v0.8.1"],
+      [46, "types-v0.8.2", true, "types-v0.8.2 (superseded by types-v0.9.0)"],
       [42, "types-v0.8.1-rc.12", false],
       [39, "v0.1.80", true],
       [38, "types-v0.8.0", false],
@@ -1507,21 +1511,38 @@ test("npm retires drafts the new draft supersedes", (t) => {
     ]),
   });
   assert.equal(result.status, 0, result.stderr);
-  const deletes = result.calls.filter((call) =>
-    call.startsWith("api -X DELETE"),
+  assert.ok(
+    !result.calls.some((call) => call.includes("DELETE")),
+    "nothing is ever deleted",
   );
-  // Only the older draft in this namespace. Not the Worker's draft, not a
-  // non-strict tag, not a published release, and not a newer draft, which
-  // is reported instead.
-  assert.deepEqual(deletes, [
-    "api -X DELETE repos/burnt-labs/example/releases/43",
+  // Only the older draft in this namespace that is not already marked. Not
+  // the Worker's draft, not a non-strict tag, not a published release, and
+  // not a newer draft, which is reported instead.
+  const marks = result.calls.filter((call) => call.includes("(superseded by"));
+  assert.deepEqual(marks, [
+    "api -X PATCH repos/burnt-labs/example/releases/43 -f name=types-v0.8.1 (superseded by types-v0.9.0) --jq .draft",
   ]);
   assert.match(result.stdout, /::warning::Draft types-v1\.0\.0 is newer/);
-  // The new draft exists before anything is retired.
+  // The new draft exists before anything is marked.
   const create = result.calls.findIndex((call) =>
     /^release create types-v0\.9\.0 .*--draft/.test(call),
   );
-  assert.ok(create >= 0 && create < result.calls.indexOf(deletes[0]));
+  assert.ok(create >= 0 && create < result.calls.indexOf(marks[0]));
+
+  // Published in the meantime: the title is still true, and the run says
+  // what happened rather than failing a candidate that already shipped.
+  const raced = runReleaseStep(t, createReleasesStep(), {
+    ...draftEnv,
+    CANDIDATE_TAG: "types-v0.9.0-rc.13",
+    RELEASE_TAG: "types-v0.9.0",
+    RELEASES_TSV: releaseRows([[43, "types-v0.8.1", true]]),
+    PATCH_DRAFT: "false",
+  });
+  assert.equal(raced.status, 0, raced.stderr);
+  assert.match(
+    raced.stdout,
+    /::warning::types-v0\.8\.1 was published while it was being marked/,
+  );
 
   // 0.10.0 sorts above 0.9.0 numerically, not as text.
   const numeric = runReleaseStep(t, createReleasesStep(), {
@@ -1532,9 +1553,12 @@ test("npm retires drafts the new draft supersedes", (t) => {
   });
   assert.equal(numeric.status, 0, numeric.stderr);
   assert.ok(
-    numeric.calls.includes(
-      "api -X DELETE repos/burnt-labs/example/releases/45",
+    numeric.calls.some((call) =>
+      call.startsWith(
+        "api -X PATCH repos/burnt-labs/example/releases/45 -f name=types-v0.9.0 (superseded by types-v0.10.0)",
+      ),
     ),
+    numeric.calls.join("\n"),
   );
 });
 

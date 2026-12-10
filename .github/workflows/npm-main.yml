@@ -144,7 +144,7 @@ jobs:
           # them), read once to a file so a failed read fails the step instead
           # of vanishing into a pipeline.
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | [.id, .tag_name, .draft] | @tsv' > "$RUNNER_TEMP/releases.tsv"
+            --jq '.[] | [.id, .tag_name, .draft, .name] | @tsv' > "$RUNNER_TEMP/releases.tsv"
 
           # A maintainer can publish the draft for this version while this run
           # builds its candidate. Then the version has shipped from another
@@ -154,7 +154,7 @@ jobs:
           # version again from the release that just shipped. A second pass
           # finding the same thing fails instead of looping.
           draft_id=""
-          while IFS=$'\t' read -r id tag draft; do
+          while IFS=$'\t' read -r id tag draft _; do
             [ "$tag" = "$RELEASE_TAG" ] || continue
             if [ "$draft" = "true" ]; then
               draft_id="$id"
@@ -217,13 +217,16 @@ jobs:
               --notes-file "$RUNNER_TEMP/notes.md"
           fi
 
-          # Retire every older draft in this namespace. This commit contains
-          # theirs, so the draft above supersedes them; left in place, each one
-          # stays publishable and publishing it would try to move the release
-          # dist-tag backward. A newer draft than this one should not exist and
-          # is left for a human. Drafts carry no git tag, so deleting the
-          # release deletes nothing else.
-          while IFS=$'\t' read -r id tag draft; do
+          # Mark every older draft in this namespace as superseded. This
+          # commit contains theirs, so the draft above replaces them. They are
+          # retitled, not deleted: a draft can be published between the read
+          # above and any call here, GitHub has no compare-and-swap, and
+          # deleting on a stale draft flag could delete a published release.
+          # A retitled release says something true whether or not it was
+          # published meanwhile, and npm-publish refuses to move the release
+          # dist-tag back to it either way. A newer draft than this one should
+          # not exist and is left for a human.
+          while IFS=$'\t' read -r id tag draft name; do
             [ "$draft" = "true" ] || continue
             [ "$tag" != "$RELEASE_TAG" ] || continue
             # The prefix is a validated lowercase slug, so interpolating it
@@ -231,11 +234,19 @@ jobs:
             [[ "$tag" =~ ^${tag_prefix}v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
             version="${tag#"$tag_prefix"v}"
             newest="$(printf '%s\n%s\n' "$version" "$release_version" | sort -V | tail -n 1)"
-            if [ "$newest" = "$release_version" ]; then
-              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" > /dev/null
-              echo "Retired draft $tag, superseded by $RELEASE_TAG."
+            if [ "$newest" != "$release_version" ]; then
+              echo "::warning::Draft $tag is newer than $RELEASE_TAG and was left as it is."
+              continue
+            fi
+            title="$tag (superseded by $RELEASE_TAG)"
+            [ "$name" != "$title" ] || continue
+            still_draft="$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" \
+              -f name="$title" \
+              --jq .draft)"
+            if [ "$still_draft" = "true" ]; then
+              echo "Marked draft $tag as superseded by $RELEASE_TAG."
             else
-              echo "::warning::Draft $tag is newer than $RELEASE_TAG and was left in place."
+              echo "::warning::$tag was published while it was being marked as superseded by $RELEASE_TAG. npm-publish will refuse to move the release dist-tag back to it."
             fi
           done < "$RUNNER_TEMP/releases.tsv"
 
@@ -375,7 +386,7 @@ jobs:
           # them), read once to a file so a failed read fails the step instead
           # of vanishing into a pipeline.
           gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" \
-            --jq '.[] | [.id, .tag_name, .draft] | @tsv' > "$RUNNER_TEMP/releases.tsv"
+            --jq '.[] | [.id, .tag_name, .draft, .name] | @tsv' > "$RUNNER_TEMP/releases.tsv"
 
           # A maintainer can publish the draft for this version while this run
           # builds its candidate. Then the version has shipped from another
@@ -385,7 +396,7 @@ jobs:
           # version again from the release that just shipped. A second pass
           # finding the same thing fails instead of looping.
           draft_id=""
-          while IFS=$'\t' read -r id tag draft; do
+          while IFS=$'\t' read -r id tag draft _; do
             [ "$tag" = "$RELEASE_TAG" ] || continue
             if [ "$draft" = "true" ]; then
               draft_id="$id"
@@ -448,13 +459,16 @@ jobs:
               --notes-file "$RUNNER_TEMP/notes.md"
           fi
 
-          # Retire every older draft in this namespace. This commit contains
-          # theirs, so the draft above supersedes them; left in place, each one
-          # stays publishable and publishing it would try to move the release
-          # dist-tag backward. A newer draft than this one should not exist and
-          # is left for a human. Drafts carry no git tag, so deleting the
-          # release deletes nothing else.
-          while IFS=$'\t' read -r id tag draft; do
+          # Mark every older draft in this namespace as superseded. This
+          # commit contains theirs, so the draft above replaces them. They are
+          # retitled, not deleted: a draft can be published between the read
+          # above and any call here, GitHub has no compare-and-swap, and
+          # deleting on a stale draft flag could delete a published release.
+          # A retitled release says something true whether or not it was
+          # published meanwhile, and npm-publish refuses to move the release
+          # dist-tag back to it either way. A newer draft than this one should
+          # not exist and is left for a human.
+          while IFS=$'\t' read -r id tag draft name; do
             [ "$draft" = "true" ] || continue
             [ "$tag" != "$RELEASE_TAG" ] || continue
             # The prefix is a validated lowercase slug, so interpolating it
@@ -462,11 +476,19 @@ jobs:
             [[ "$tag" =~ ^${tag_prefix}v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
             version="${tag#"$tag_prefix"v}"
             newest="$(printf '%s\n%s\n' "$version" "$release_version" | sort -V | tail -n 1)"
-            if [ "$newest" = "$release_version" ]; then
-              gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/$id" > /dev/null
-              echo "Retired draft $tag, superseded by $RELEASE_TAG."
+            if [ "$newest" != "$release_version" ]; then
+              echo "::warning::Draft $tag is newer than $RELEASE_TAG and was left as it is."
+              continue
+            fi
+            title="$tag (superseded by $RELEASE_TAG)"
+            [ "$name" != "$title" ] || continue
+            still_draft="$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$id" \
+              -f name="$title" \
+              --jq .draft)"
+            if [ "$still_draft" = "true" ]; then
+              echo "Marked draft $tag as superseded by $RELEASE_TAG."
             else
-              echo "::warning::Draft $tag is newer than $RELEASE_TAG and was left in place."
+              echo "::warning::$tag was published while it was being marked as superseded by $RELEASE_TAG. npm-publish will refuse to move the release dist-tag back to it."
             fi
           done < "$RUNNER_TEMP/releases.tsv"
 

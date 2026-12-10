@@ -854,17 +854,21 @@ moves `latest` to whatever it publishes, older or not:
   looping. GitHub has no compare-and-swap on releases, so a publish landing in
   the instant between the read and the edit is caught from the edit's response
   and fails loudly.
-- **Superseded drafts are retired, and `latest` never moves backward.** Once its
-  own draft exists, `create-releases` deletes every older draft in its
-  namespace: this commit contains theirs. `npm-publish.yml` refuses a release
-  dist-tag publish whose version is older than any stable GitHub release in the
+- **Superseded drafts are marked, and `latest` never moves backward.** Once
+  its own draft exists, `create-releases` retitles every older draft in its
+  namespace `<tag> (superseded by <new tag>)`: this commit contains theirs. It
+  never deletes one. A draft can be published between the step's read and any
+  later call, and deleting on that stale draft flag could delete a published
+  release; a retitle stays true either way. Publishing a superseded draft
+  anyway is stopped at npm: `npm-publish.yml` refuses a release dist-tag
+  publish whose version is older than any stable GitHub release in the
   namespace or any version already on the registry, and every release
   dist-tag publish in the repository waits in one concurrency group, so no
   other release can land between that check and `npm publish`. Callers group
   promotions per tag, which is why the queue lives here. GitHub keeps one
   pending run per group, so a third overlapping release publish cancels the
   queued one. That run shows as cancelled, has moved nothing, and can be
-  re-run.
+  re-run. Superseded drafts accumulate until someone deletes them by hand.
 
 ## Where the release target is previewed
 
