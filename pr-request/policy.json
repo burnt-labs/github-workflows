@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "bots": [
+    "burntbot",
+    "burntdev",
+    "burntkeeper",
+    "burntlibrarian",
+    "burntscout",
+    "burntsentry",
+    "crucible"
+  ],
+  "bases": { "burnt-labs/xion": ["release/**"] },
+  "maxAgeSeconds": 1800,
+  "maxFutureSeconds": 300
+}
