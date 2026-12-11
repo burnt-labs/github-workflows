@@ -93,7 +93,9 @@ migration status are in `.agents/plans/phala-single-flow.md`:
   file.** A second shared workflow for one task only moves a bespoke file into
   this repository. Phala has one flow, `phala-deploy.yml`, whose `operation`
   input deploys, sets up, updates and reseals; the next Phala task becomes
-  another operation there.
+  another operation there. GitHub pull requests have one flow,
+  `pr-request.yml`; its seven operations are listed in
+  [docs/pr-request.md](docs/pr-request.md).
 - **A consumer repository holds policy and one thin caller per platform**, no
   deploy scripts, no CLI calls, no inline credential handling. The caller passes
   `operation` through as a choice so one file covers every operation.
@@ -111,23 +113,24 @@ migration status are in `.agents/plans/phala-single-flow.md`:
 
 ## The flows
 
-Thirteen workflows. Eleven are entry points; two are internal.
+Fourteen workflows. Twelve are entry points; two are internal.
 
-| Workflow                 | Called by                   | Purpose                                           |
-| ------------------------ | --------------------------- | ------------------------------------------------- |
-| `required-quality.yml`   | org ruleset, and every flow | Validate policies, run the quality gates          |
-| `cloudflare-pr.yml`      | consumer, on `pull_request` | Quality, candidate preview, PR comment            |
-| `cloudflare-main.yml`    | consumer, on push to main   | Quality, candidate deploy, release drafts         |
-| `cloudflare-release.yml` | consumer, on `release`      | Preview or deploy the release target              |
-| `npm-pr.yml`             | consumer, on `pull_request` | Quality, package dry run                          |
-| `npm-main.yml`           | consumer, on push to main   | Publish the candidate dist-tag, release drafts    |
-| `npm-release.yml`        | consumer, on `release`      | Publish the release dist-tag                      |
-| `npm-changesets.yml`     | consumer, on push to main   | Changesets version PR, multi-package publish      |
-| `phala-deploy.yml`       | consumer                    | Deploy, set up, update or reseal a Phala CVM      |
-| `modal-deploy.yml`       | consumer                    | Deploy a reviewed Modal target and existing image |
-| `validator-dist.yml`     | consumer                    | Publish built binaries to the validator service   |
-| `cloudflare-version.yml` | internal                    | One `wrangler versions upload` or `deploy`        |
-| `npm-publish.yml`        | internal                    | One `npm publish` via OIDC trusted publishing     |
+| Workflow                 | Called by                                        | Purpose                                                                                |
+| ------------------------ | ------------------------------------------------ | -------------------------------------------------------------------------------------- |
+| `required-quality.yml`   | org ruleset, and every flow                      | Validate policies, run the quality gates                                               |
+| `cloudflare-pr.yml`      | consumer, on `pull_request`                      | Quality, candidate preview, PR comment                                                 |
+| `cloudflare-main.yml`    | consumer, on push to main                        | Quality, candidate deploy, release drafts                                              |
+| `cloudflare-release.yml` | consumer, on `release`                           | Preview or deploy the release target                                                   |
+| `npm-pr.yml`             | consumer, on `pull_request`                      | Quality, package dry run                                                               |
+| `npm-main.yml`           | consumer, on push to main                        | Publish the candidate dist-tag, release drafts                                         |
+| `npm-release.yml`        | consumer, on `release`                           | Publish the release dist-tag                                                           |
+| `npm-changesets.yml`     | consumer, on push to main                        | Changesets version PR, multi-package publish                                           |
+| `phala-deploy.yml`       | consumer                                         | Deploy, set up, update or reseal a Phala CVM                                           |
+| `modal-deploy.yml`       | consumer                                         | Deploy a reviewed Modal target and existing image                                      |
+| `validator-dist.yml`     | consumer                                         | Publish built binaries to the validator service                                        |
+| `pr-request.yml`         | orphan request commit, on `push` of `pr/**` tags | Open/edit/ready/draft/comment/reply/resolve a PR for the fleet; never approve or merge |
+| `cloudflare-version.yml` | internal                                         | One `wrangler versions upload` or `deploy`                                             |
+| `npm-publish.yml`        | internal                                         | One `npm publish` via OIDC trusted publishing                                          |
 
 Consumers never call `cloudflare-version.yml` or `npm-publish.yml` directly.
 
@@ -141,6 +144,15 @@ Phala flows. All are validated by
 Reusable workflow callers may select alternate repository-relative `.jsonc`
 paths through the `quality-policy-path` and product-specific policy-path inputs.
 This is intended for monorepos; omitted inputs retain the root paths above.
+
+### PR request
+
+Fleet bots open and tend their own pull requests through `pr-request.yml`: a
+fleet-key-signed tag `pr/<id>` on an orphan commit carrying the thin caller.
+No consumer repository holds a file for it; the request format, the central
+base policy in `pr-request/policy.json`, the trust anchor in
+`pr-request/allowed_signers` and the refusals are in
+[docs/pr-request.md](docs/pr-request.md). The flow never approves or merges.
 
 ### dist-policy.jsonc
 

@@ -17,6 +17,9 @@ Consumers define:
 - `.github/modal-policy.jsonc` for reviewed Modal deployments of existing images
 - `.github/dist-policy.jsonc` for publishing built binaries to validators ([docs/validator-dist.md](docs/validator-dist.md))
 
+Fleet bots open and update their pull requests through a signed request tag,
+with no file in the consumer repository ([docs/pr-request.md](docs/pr-request.md)).
+
 Modal's capped schema, credential boundary, exact zk-email-prover migration
 example and release/adoption prerequisites are in [docs/modal.md](docs/modal.md).
 This entrypoint does not make existing consumers adopted or create a release.

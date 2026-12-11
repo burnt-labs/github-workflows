@@ -1,0 +1,42 @@
+# GitHub pull-request flow (ENG-2181). A fleet bot asks for one pull-request
+# operation by pushing a fleet-key-signed annotated tag pr/<id> on an orphan
+# commit whose only file is the thin caller. The request is checked against the
+# pinned allowed-signers file and the central policy in pr-request/, carried out
+# with the job token, and the tag is deleted whatever the outcome. Request
+# format, operations, refusals and the caller: docs/pr-request.md.
+#
+# Never approves, requests changes on, or merges a pull request.
+name: PR request
+
+on:
+  workflow_call:
+
+jobs:
+  request:
+    name: Request
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 10
+    permissions:
+      contents: write # delete the request tag
+      pull-requests: write # open, edit, ready/draft, comment, reply, resolve
+    steps:
+      - name: Check out the platform scripts
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: burnt-labs/github-workflows
+          ref: 892062ace3ba8f9c29c3eb642d02f5aac67319ef # unreleased
+          path: .burnt-workflows
+          persist-credentials: false
+      - name: Verify the request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node "$GITHUB_WORKSPACE/.burnt-workflows/scripts/pr-request.mjs" verify
+      - name: Carry out the request
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node "$GITHUB_WORKSPACE/.burnt-workflows/scripts/pr-request.mjs" run
+      - name: Delete the request tag
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node "$GITHUB_WORKSPACE/.burnt-workflows/scripts/pr-request.mjs" delete-tag

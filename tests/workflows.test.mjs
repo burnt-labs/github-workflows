@@ -2578,3 +2578,59 @@ test("validator distribution publishes only from policy, behind an environment, 
   // The credential never reaches a dependency install or a consumer command.
   assert.doesNotMatch(source, /npm |pnpm |yarn /);
 });
+
+test("the PR request flow holds only the PR permissions and runs no expressions", () => {
+  const source = fs.readFileSync(`${directory}/pr-request.yml`, "utf8");
+  const workflow = parse(source);
+  assert.ok("workflow_call" in workflow.on);
+  const jobs = Object.values(workflow.jobs);
+  assert.equal(jobs.length, 1);
+  const [job] = jobs;
+  assert.deepEqual(job.permissions, {
+    contents: "write",
+    "pull-requests": "write",
+  });
+  // Request text is data: no step's shell sees an expression, and the only
+  // expression anywhere is the job token handed to the script's environment.
+  for (const step of job.steps) {
+    assert.doesNotMatch(step.run ?? "", /\$\{\{/, step.name);
+    for (const value of Object.values(step.env ?? {}))
+      assert.equal(value, "${{ github.token }}", step.name);
+  }
+  for (const [line] of source.matchAll(/^.*\$\{\{.*$/gm))
+    assert.match(line, /^\s+GH_TOKEN: \$\{\{ github\.token \}\}$/, line);
+  // The scripts come from a pinned revision of this repository.
+  const tools = job.steps.find(
+    (step) => step.with?.repository === "burnt-labs/github-workflows",
+  );
+  assert.match(tools.with.ref, /^[0-9a-f]{40}$/);
+  assert.equal(tools.with["persist-credentials"], false);
+  // The request tag is deleted whatever happened before.
+  const last = job.steps.at(-1);
+  assert.equal(last.if, "always()");
+  assert.match(last.run, /pr-request\.mjs" delete-tag$/);
+});
+
+test("the documented PR request caller is a thin pinned tag trigger", () => {
+  const doc = fs.readFileSync("docs/pr-request.md", "utf8");
+  const blocks = [...doc.matchAll(/```yaml\n([\s\S]*?)```/g)].map((m) => m[1]);
+  const caller = blocks.find((block) => /tags: \["pr\/\*\*"\]/.test(block));
+  assert.ok(caller, "docs/pr-request.md carries the caller");
+  const workflow = parse(caller);
+  assert.deepEqual(workflow.on, { push: { tags: ["pr/**"] } });
+  assert.deepEqual(workflow.permissions, {
+    contents: "write",
+    "pull-requests": "write",
+  });
+  const jobs = Object.values(workflow.jobs);
+  assert.equal(jobs.length, 1);
+  assert.match(
+    jobs[0].uses,
+    /^burnt-labs\/github-workflows\/\.github\/workflows\/pr-request\.yml@/,
+  );
+  const [line] = caller.match(/^\s*uses: .*$/m);
+  assert.match(
+    line,
+    /@([0-9a-f]{40}|<sha>) # (v\d+\.\d+\.\d+|unreleased|vX\.Y\.Z)$/,
+  );
+});
