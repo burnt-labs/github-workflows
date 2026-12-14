@@ -199,11 +199,38 @@ test("Cloudflare PRs allow same-repository branches when the repository is a for
   assert.doesNotMatch(workflow.jobs.quality.if, /head\.repo\.fork/);
 });
 
-test("Cloudflare PRs keep quality but skip credentialed previews for Dependabot", () => {
+test("Cloudflare PRs run only quality and do not forward deployment secrets", () => {
   const source = fs.readFileSync(`${directory}/cloudflare-pr.yml`, "utf8");
   const workflow = parse(source);
+  assert.deepEqual(Object.keys(workflow.jobs), ["quality"]);
+  assert.match(workflow.jobs.quality.uses, /\/required-quality\.yml@/);
+  assert.equal(workflow.on.workflow_call.secrets, undefined);
+  assert.doesNotMatch(JSON.stringify(workflow), /\bsecrets\b/);
   assert.doesNotMatch(workflow.jobs.quality.if, /dependabot/);
-  assert.match(workflow.jobs["preview-candidate"].if, /dependabot\[bot\]/);
+});
+
+test("Cloudflare rejects every operation on PR events before reading credentials", () => {
+  const workflow = parse(
+    fs.readFileSync(`${directory}/cloudflare-version.yml`, "utf8"),
+  );
+  const [validate] = workflow.jobs.version.steps;
+  assert.equal(validate.name, "Validate invocation");
+  // The PR event check must be its own disjunct, not gated on deploy.
+  assert.ok(
+    validate.if
+      .split(" || ")
+      .includes(
+        `contains(fromJSON('["pull_request","pull_request_target"]'), github.event_name)`,
+      ),
+  );
+  for (const event of ["pull_request", "pull_request_target"]) {
+    const result = spawnSync("bash", ["-e", "-c", validate.run], {
+      env: { ...process.env, GITHUB_EVENT_NAME: event },
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 1, event);
+    assert.match(result.stdout, /::error::.*DO-535/, event);
+  }
 });
 
 test("Cloudflare entrypoints forward app-scoped policy paths", () => {
@@ -237,14 +264,9 @@ test("Cloudflare entrypoints forward app-scoped policy paths", () => {
   }
 });
 
-test("Cloudflare release and preview metadata is app-scoped", () => {
+test("Cloudflare main release metadata is app-scoped", () => {
   const main = fs.readFileSync(`${directory}/cloudflare-main.yml`, "utf8");
   assert.match(main, /RELEASE_PREFIX:.*releasePrefix/);
-
-  const pullRequest = fs.readFileSync(`${directory}/cloudflare-pr.yml`, "utf8");
-  assert.match(pullRequest, /RELEASE_PREFIX:.*releasePrefix/);
-  assert.match(pullRequest, /burnt-cloudflare-candidate:\$\{scope\}/);
-  assert.match(pullRequest, /\$\{RELEASE_PREFIX\}pr-/);
 });
 
 test("Phala deploys to the caller's selected real environment", () => {
@@ -857,8 +879,7 @@ test("preview metadata tolerates Workers without preview URLs", () => {
   // Cloudflare never generates preview URLs for Workers that implement a
   // Durable Object (Containers included) — `versions upload` succeeds with a
   // Version ID and no URL. The metadata step must fall back to the target URL
-  // with an explanatory note instead of failing the preview, and the note must
-  // travel to the caller so cloudflare-pr.yml can surface it in the comment.
+  // with an explanatory note instead of failing the preview.
   const source = fs.readFileSync(`${directory}/cloudflare-version.yml`, "utf8");
   const workflow = parse(source);
   const metadata = workflow.jobs.version.steps.find(
@@ -871,11 +892,6 @@ test("preview metadata tolerates Workers without preview URLs", () => {
     workflow.on.workflow_call.outputs["preview-note"].value,
     "${{ jobs.version.outputs.preview-note }}",
   );
-  const pr = parse(fs.readFileSync(`${directory}/cloudflare-pr.yml`, "utf8"));
-  const comment = pr.jobs["publish-preview"].steps.find(
-    (step) => step.env && step.env.PREVIEW_NOTE !== undefined,
-  );
-  assert.ok(comment, "PR comment step must receive the preview note");
 });
 
 test("Worker secrets are allowlisted, never forwarded wholesale", () => {
@@ -1988,10 +2004,6 @@ test("Cloudflare lifecycle commands preserve deployment boundaries and ordering"
     fs.readFileSync(`${directory}/cloudflare-version.yml`, "utf8"),
   );
   const job = workflow.jobs.version;
-  assert.match(
-    job.steps.find((step) => step.name === "Validate invocation").if,
-    /pull_request_target/,
-  );
   for (const name of [
     "cloudflare-main.yml",
     "cloudflare-release.yml",

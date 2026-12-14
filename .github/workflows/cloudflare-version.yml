@@ -77,9 +77,14 @@ jobs:
         if: >-
           !contains(fromJSON('["preview","deploy"]'), inputs.operation) ||
           !contains(fromJSON('["candidate","release"]'), inputs.target) ||
-          (inputs.operation == 'deploy' && contains(fromJSON('["pull_request","pull_request_target"]'), github.event_name))
+          contains(fromJSON('["pull_request","pull_request_target"]'), github.event_name)
         run: |
-          echo "::error::Invalid operation or target, or a deployment requested from a pull request"
+          case "$GITHUB_EVENT_NAME" in
+            pull_request|pull_request_target)
+              echo "::error::Cloudflare previews and deployments are not allowed on pull request events (DO-535)"
+              ;;
+            *) echo "::error::Invalid Cloudflare operation or target" ;;
+          esac
           exit 1
       - name: Validate credentials
         working-directory: ${{ github.workspace }}
@@ -420,7 +425,7 @@ jobs:
       #
       # Secret collection runs only runner-provided jq; the upload uses a
       # pinned action. Consumer prepare/verification commands receive no deploy
-      # credentials. PR events are rejected for deploy operations.
+      # credentials. Validate invocation rejects PR events before either operation.
       - name: Upload or deploy Worker version
         id: wrangler
         uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
@@ -501,8 +506,8 @@ jobs:
               # implement a Durable Object, Containers included — the upload
               # succeeded and the version exists at 0% traffic, there is just
               # no URL that serves it. Fall back to the target URL so the
-              # GitHub Environment and the PR comment point somewhere real,
-              # and carry a note so nobody mistakes it for the preview.
+              # GitHub Environment points somewhere real, and carry a note so
+              # nobody mistakes it for the preview.
               DEPLOYMENT_URL="$TARGET_URL"
               PREVIEW_NOTE="no preview URL: Cloudflare does not generate them for Durable Object Workers; the version is uploaded at 0% traffic and the URL above is the live target"
             fi

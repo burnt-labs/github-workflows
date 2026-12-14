@@ -116,7 +116,7 @@ Thirteen workflows. Eleven are entry points; two are internal.
 | Workflow                 | Called by                   | Purpose                                           |
 | ------------------------ | --------------------------- | ------------------------------------------------- |
 | `required-quality.yml`   | org ruleset, and every flow | Validate policies, run the quality gates          |
-| `cloudflare-pr.yml`      | consumer, on `pull_request` | Quality, candidate preview, PR comment            |
+| `cloudflare-pr.yml`      | consumer, on `pull_request` | Validate policies, run the quality gates          |
 | `cloudflare-main.yml`    | consumer, on push to main   | Quality, candidate deploy, release drafts         |
 | `cloudflare-release.yml` | consumer, on `release`      | Preview or deploy the release target              |
 | `npm-pr.yml`             | consumer, on `pull_request` | Quality, package dry run                          |
@@ -380,7 +380,10 @@ Deployments are serialized per repository, working directory and real target
 environment, with cancellation disabled. Callers must also disable cancellation
 in their own concurrency groups. Shared entrypoints have no cancelling groups.
 Main promotion rejects any ref other than the default branch, including manual
-dispatches from feature branches. Pull-request events cannot request deployment.
+dispatches from feature branches. Pull requests run quality only; previewing the
+candidate happens after merge on `main` (`single` uploads at 0% traffic;
+`standard` and `chain` deploy to the candidate environment). Both Cloudflare
+operations reject `pull_request` and `pull_request_target` (DO-535).
 
 Release prefixes intentionally route only their own namespace: an unrelated SDK
 release skips the Worker deployment; a malformed tag in the configured namespace
@@ -393,9 +396,8 @@ deploys it. Its targets omit `wranglerEnv` entirely — there is no environment 
 name and `cloudflare-version.yml` drops `--env` — and both must declare the same
 real `githubEnvironment` and an identical `url`. `previewReleaseOnMain`
 is rejected rather than defaulted, because a release preview would upload the
-same build to the same Worker twice. Note that this puts pull-request previews
-on that GitHub Environment, inheriting its secrets and protection rules; that
-is the cost of modelling one environment honestly.
+same build to the same Worker twice. The candidate upload on `main` uses that
+GitHub Environment and is subject to its protection rules.
 
 ### Two npm flow shapes
 
@@ -700,18 +702,6 @@ repository the release target's database is mainnet's. `d1 migrations apply` is
 idempotent, so a re-run or a second deploy against an already-migrated database
 applies nothing and succeeds.
 
-```yaml
-jobs:
-  cloudflare:
-    uses: burnt-labs/github-workflows/.github/workflows/cloudflare-pr.yml@<sha> # vX.Y.Z
-    secrets: inherit
-```
-
-Note what `inherit` widens: the deploy job can then see every secret the calling
-repository holds, not just the Cloudflare ones. That job already runs consumer
-code alongside the deployment credential, so this does not cross a new boundary
-— but it does enlarge what a compromised consumer build can reach.
-
 ## Wiring a consumer repository
 
 Callers are thin: a trigger, a permissions ceiling, and secrets. Put no logic in
@@ -723,6 +713,21 @@ declare. Granting less silently breaks the jobs that need it.
 
 ### Cloudflare
 
+#### Credentials
+
+Store `BURNT_CLOUDFLARE_API_TOKEN` and `BURNT_CLOUDFLARE_ACCOUNT_ID` as secrets on
+each repository's actual deployment environments (`staging`/`production`,
+`testnet`/`mainnet`, or the one environment used by `single`), not as organization
+secrets granted to the repository. Set deployment branch and tag policies to
+allow only the default branch and the flow's release tags. The shared deployment
+job reads `secrets.BURNT_CLOUDFLARE_API_TOKEN` and
+`secrets.BURNT_CLOUDFLARE_ACCOUNT_ID` the same way from either scope, so moving
+existing credentials under those names requires no workflow change.
+
+Use `secrets: inherit` on deploy callers. It can expose all secrets available to
+the calling job, not just Cloudflare credentials. The PR caller needs no secrets
+and forwards none to the quality workflow.
+
 `.github/workflows/pull-request.yml`
 
 ```yaml
@@ -733,19 +738,17 @@ on:
     types: [opened, synchronize, reopened, ready_for_review]
 permissions:
   contents: read
-  deployments: write
-  issues: write # publish-preview comments on the PR
-  pull-requests: write
 jobs:
   cloudflare:
-    uses: burnt-labs/github-workflows/.github/workflows/cloudflare-pr.yml@<sha>
-    secrets:
-      cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    uses: burnt-labs/github-workflows/.github/workflows/cloudflare-pr.yml@<sha> # vX.Y.Z
 ```
 
 Include `ready_for_review` in `types`. Draft and fork pull requests skip the
 whole flow, so without it a draft marked ready never runs.
+
+Callers upgrading from PR previews must remove any explicit `cloudflare-account-id`
+and `cloudflare-api-token` mappings. An existing `secrets: inherit` still works
+but is unnecessary.
 
 `.github/workflows/push-main.yml`
 
@@ -759,10 +762,8 @@ permissions:
   deployments: write
 jobs:
   cloudflare:
-    uses: burnt-labs/github-workflows/.github/workflows/cloudflare-main.yml@<sha>
-    secrets:
-      cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    uses: burnt-labs/github-workflows/.github/workflows/cloudflare-main.yml@<sha> # vX.Y.Z
+    secrets: inherit
 ```
 
 `.github/workflows/release.yml`
@@ -777,7 +778,7 @@ permissions:
   deployments: write
 jobs:
   cloudflare:
-    uses: burnt-labs/github-workflows/.github/workflows/cloudflare-release.yml@<sha>
+    uses: burnt-labs/github-workflows/.github/workflows/cloudflare-release.yml@<sha> # vX.Y.Z
     with:
       release-tag: ${{ github.event.release.tag_name }}
       release-url: ${{ github.event.release.html_url }}
@@ -785,9 +786,7 @@ jobs:
       # preview on created, deploy on published. Omit entirely to only ever
       # deploy, and trigger on [published] alone.
       operation: ${{ github.event.action == 'created' && 'preview' || 'deploy' }}
-    secrets:
-      cloudflare-account-id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-      cloudflare-api-token: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    secrets: inherit
 ```
 
 ### npm
@@ -885,6 +884,9 @@ Repositories that would rather not touch the release environment on ordinary
 merges set `previewReleaseOnMain: false`, and can validate at release time
 instead by passing `operation: preview` on `release: created`.
 
+`previewReleaseOnMain` controls only the release-target preview after a push to
+`main`. It does not enable previews on pull requests.
+
 ## Failure modes to know
 
 **A skipped job skips its dependents.** This is why `create-releases` has an
@@ -960,10 +962,10 @@ unrecognized `operation` for exactly this reason.
 
 **Command strings are interpolated into `run:`.** Policy commands come from the
 consumer's checked-out branch, so on a pull request they are attacker-controlled
-to the extent that opening a PR is. Fork PRs are excluded and receive no secrets,
-which is the boundary this relies on. Never pass a branch name, PR title, or any
-other free-text field into `version-message` or a `command:` input; PR numbers
-and URLs are safe.
+to the extent that opening a PR is. Cloudflare PR quality jobs do not get deploy
+credentials, and other Cloudflare operations reject PR events. Never pass a
+branch name, PR title, or any other free-text field into `version-message` or a
+`command:` input; use platform-generated metadata instead.
 
 **A blocked install script does not fail the install.** npm 12 default-denies
 dependency lifecycle scripts and warns rather than erroring, so the install goes
@@ -972,10 +974,10 @@ a test, or production. Read the install log's warnings when a consumer's build
 breaks for no visible reason after advancing its pin. See "npm install-time
 security".
 
-**Previews still run consumer code with credentials.** `cloudflare-version.yml`
-runs the consumer's `install` and `build` in the same job that holds the
-Cloudflare API token. Write access to a consumer repository therefore implies
-access to its deployment credentials.
+**Post-merge previews run in a deployment job.** `cloudflare-version.yml` runs
+the consumer's `install` and `build` in the same job that uses the Cloudflare API
+token. Protect the default branch and release tags, and limit credential access
+with the target environment's deployment policies.
 
 ## Changing this repository
 

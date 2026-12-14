@@ -103,6 +103,13 @@ Deployment policy uses semantic `candidate` and `release` roles:
 Preview deployments use the actual target environment. `preview` and
 `preview-*` GitHub Environments are invalid.
 
+**Breaking change (DO-535): PR workflows no longer upload Cloudflare previews.**
+Pull requests run quality only; the candidate is available to preview after merge
+on `main`. The main flow uploads at 0% traffic for `single`, or deploys to the
+candidate environment for `standard` and `chain`. There is no PR preview comment.
+Remove explicitly mapped `cloudflare-account-id` and `cloudflare-api-token` from
+PR callers when upgrading; existing `secrets: inherit` is accepted but unused.
+
 The topology fixes GitHub Environment names. Each target's `wranglerEnv` may
 name an existing service environment such as `staging-v2` or `live-v2`; the two
 roles must remain distinct. Set `containers: true` for a container build runner.
@@ -130,6 +137,17 @@ production. A `.wrangler/deploy/config.json` redirect from the project root
 keeps `--env`, because `d1 migrations apply` does not follow the redirect and
 needs `--env` to pick the target's database. Its target must still match.
 Configs without `targetEnvironment` keep `--env`.
+
+### Credentials
+
+Store `BURNT_CLOUDFLARE_API_TOKEN` and `BURNT_CLOUDFLARE_ACCOUNT_ID` as GitHub
+Environment secrets on each repository's actual deploy environments (such as
+`testnet`, `mainnet`, or `production`), not as organization secrets granted to the
+repository. Configure deployment branch and tag policies to allow only the
+default branch and release tags. The shared deploy job reads
+`secrets.BURNT_CLOUDFLARE_API_TOKEN` and `secrets.BURNT_CLOUDFLARE_ACCOUNT_ID` the
+same way from either scope, so moving existing secrets with those names needs no
+workflow change.
 
 ### Runtime configuration from 1Password
 
@@ -261,7 +279,7 @@ instead of by environment:
 
 | Event                    | What happens                                |
 | ------------------------ | ------------------------------------------- |
-| Pull request to `main`   | `versions upload` — exists at 0% traffic    |
+| Pull request to `main`   | Quality only                                |
 | Push to `main`           | `versions upload` — the candidate, still 0% |
 | GitHub release published | `deploy` — this is what serves traffic      |
 
@@ -295,9 +313,8 @@ Two consequences to weigh before adopting it:
 - **Merging stops being live.** A merge to `main` no longer serves. Repositories
   that want merge-to-live set `promotionMode: "automatic"`, which deploys and
   publishes the release in the same run.
-- **Every preview runs against `production`.** There is only one GitHub
-  Environment, so pull-request previews and candidate uploads both use it —
-  they inherit its secrets and are subject to its protection rules.
+- **The candidate upload on `main` uses `production`.** It is subject to that
+  environment's protection rules. PR quality does not use it.
 
 `previewReleaseOnMain` is rejected under `single`. There is one Worker and the
 main flow already uploads it, so a release preview would upload the same build
@@ -306,8 +323,9 @@ to the same place twice.
 ### When the release target is previewed
 
 By default every push to main uploads a release-target preview at 0% traffic, so
-the release build is exercised before it is cut. Repositories that would rather
-not touch the release environment on ordinary merges set:
+the release build is exercised before it is cut. `previewReleaseOnMain` applies
+only to that post-merge preview, not to pull requests. Repositories that would
+rather not touch the release environment on ordinary merges set:
 
 ```jsonc
 {
@@ -334,7 +352,7 @@ repository. Pin callers to a full commit SHA **with a trailing version comment**
 naming the release that SHA belongs to:
 
 ```yaml
-uses: burnt-labs/github-workflows/.github/workflows/cloudflare-pr.yml@921f1f27… # v1.0.0
+uses: burnt-labs/github-workflows/.github/workflows/cloudflare-pr.yml@<sha> # vX.Y.Z
 ```
 
 The comment is not decoration. Dependabot resolves the version from it and
