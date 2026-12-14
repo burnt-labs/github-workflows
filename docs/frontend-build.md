@@ -61,10 +61,10 @@ directory that Build creates, such as a build output wrangler deploys from.
 read or create the working directory, so a variables-only policy works with a
 working directory that does not exist until Build.
 
-Assets are mandatory whenever declared, including previews. The shared PR flow
-already skips credentialed previews for fork, draft and Dependabot PRs; quality
-runs without deployment credentials. There is no soft font fallback for a
-production artifact.
+Assets are mandatory whenever declared, including post-merge previews. Pull
+requests run quality only, without deployment credentials or the asset download;
+the candidate is available for preview after merge on `main`. There is no soft
+font fallback for a production artifact.
 
 These fields do not change release routing or the main/candidate/release
 lifecycle. The helper and policy bundles must be present at their immutable tool
