@@ -1,0 +1,65 @@
+name: Burnt EAR-4810 Backup Preview
+
+on:
+  workflow_call:
+    secrets:
+      EAR4810_PHASE4_PREVIEW_DATABASE_URL:
+        description: Approved direct primary login from the EarnOS production environment
+        required: true
+      NEXUS_USERNAME:
+        required: false
+      NEXUS_PASSWORD:
+        required: false
+      EAR4810_R2_READ_ACCESS_KEY_ID:
+        required: true
+      EAR4810_R2_READ_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  preview:
+    if: >-
+      github.repository == 'earn-os/earnos' &&
+      github.event_name == 'workflow_dispatch' &&
+      github.ref == 'refs/heads/main' &&
+      github.workflow_ref == 'earn-os/earnos/.github/workflows/beta-accounts-backup-preview.yml@refs/heads/main'
+    environment: production
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 360
+    concurrency:
+      group: beta-accounts-swap
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@a8198c4bff370c8506180b035930dea56dbd5288 # v5
+        with:
+          version: 12.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          NEXUS_USERNAME: ${{ secrets.NEXUS_USERNAME }}
+          NEXUS_PASSWORD: ${{ secrets.NEXUS_PASSWORD }}
+      - name: Preview all Phase 4 backups
+        env:
+          EAR4810_PHASE4_PREVIEW_DATABASE_URL: ${{ secrets.EAR4810_PHASE4_PREVIEW_DATABASE_URL }}
+          EAR4810_R2_ENDPOINT: ${{ vars.EAR4810_R2_ENDPOINT }}
+          EAR4810_R2_ACCESS_KEY_ID: ${{ secrets.EAR4810_R2_READ_ACCESS_KEY_ID }}
+          EAR4810_R2_SECRET_ACCESS_KEY: ${{ secrets.EAR4810_R2_READ_TOKEN }}
+          EAR4810_PHASE4_LIST_ID: ${{ vars.EAR4810_PHASE4_LIST_ID }}
+          EAR4810_PHASE4_SWAP_BUNDLE_SHA256: ${{ vars.EAR4810_PHASE4_SWAP_BUNDLE_SHA256 }}
+          EAR4810_PHASE4_PLAN_SHA256: ${{ vars.EAR4810_PHASE4_PLAN_SHA256 }}
+        # The entrypoint writes only its allowlisted counts or a fixed diagnostic
+        # to the step summary. Never pass runtime diagnostics to the Actions log.
+        run: >-
+          pnpm --silent --filter @earnos/data-ops exec tsx
+          src/scripts/beta-accounts-removal/production/backup-preview-dispatch.ts
+          >/dev/null 2>&1
