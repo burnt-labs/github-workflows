@@ -1029,9 +1029,11 @@ because those are easy to regress and quiet when they break.
 ## Learned rules
 
 <!-- tribunal:learned-rules:start -->
+
 - Validate distribution output names after expanding `{tag}` and before writing any files; reject duplicate names and collisions with `SHA256SUMS` or `BINARIES-SHA256SUMS`, even when the unexpanded templates passed policy validation.
 - Reject JSONC policy input when `jsonc-parser` reports any parse errors; a recovered parse tree is not proof of valid input. Cover concatenated documents and truncated objects in parser regression tests.
 - Keep the EAR-4810 backup-preview entrypoint's stdout and stderr out of Actions logs; expose only allowlisted aggregate counts or fixed diagnostics through the step summary.
 
 - Tribunal's data for this repository (review guidance, memory notes and feedback records) is kept at https://github.com/burnt-labs/github-workflows/tree/tribunal/data; what is kept and who can read it: https://github.com/burnt-labs/tribunal/blob/main/docs/data-policy.md. It is private: ask a Tribunal maintainer for read access.
+
 <!-- tribunal:learned-rules:end -->
