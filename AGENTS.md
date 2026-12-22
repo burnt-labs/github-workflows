@@ -156,9 +156,10 @@ of that flow.
 
 Terragrunt stacks go through `terraform.yml`; the schema, the approval gate and
 the limits of both AWS roles are in [docs/terraform.md](docs/terraform.md). The
-plan runs pull-request code, so the flow declares no secrets and plans with a
-read-only role. An apply is a manual run by a named approver, and it applies only
-the plan whose fingerprint they reviewed.
+flow declares no secrets. No job checks out a commit or takes AWS credentials
+until a named approver has approved exactly that commit, and every attempt checks
+again. The summary shows only the resources the policy lists. An apply is a manual
+run by an approver, and it applies only the plan whose fingerprint they reviewed.
 
 ### modal-policy.jsonc
 
