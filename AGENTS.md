@@ -126,7 +126,7 @@ Fourteen workflows. Twelve are entry points; two are internal.
 | `phala-deploy.yml`       | consumer                    | Deploy, set up, update or reseal a Phala CVM      |
 | `modal-deploy.yml`       | consumer                    | Deploy a reviewed Modal target and existing image |
 | `validator-dist.yml`     | consumer                    | Publish built binaries to the validator service   |
-| `terraform.yml`          | consumer, on `pull_request` | Show a Terragrunt stack's plan, never apply it    |
+| `terraform.yml`          | consumer                    | Plan a Terragrunt stack, apply a reviewed plan    |
 | `cloudflare-version.yml` | internal                    | One `wrangler versions upload` or `deploy`        |
 | `npm-publish.yml`        | internal                    | One `npm publish` via OIDC trusted publishing     |
 
@@ -154,10 +154,11 @@ of that flow.
 
 ### terraform-policy.jsonc
 
-Terragrunt plans go through `terraform.yml`; the schema and the plan role's
-limits are in [docs/terraform.md](docs/terraform.md). The plan runs pull-request
-code, so the flow declares no secrets and uses a read-only AWS role. An apply
-would be a new operation of that flow.
+Terragrunt stacks go through `terraform.yml`; the schema, the approval gate and
+the limits of both AWS roles are in [docs/terraform.md](docs/terraform.md). The
+plan runs pull-request code, so the flow declares no secrets and plans with a
+read-only role. An apply is a manual run by a named approver, and it applies only
+the plan whose fingerprint they reviewed.
 
 ### modal-policy.jsonc
 

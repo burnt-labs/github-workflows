@@ -16,7 +16,7 @@ Consumers define:
 - `.github/phala-policy.jsonc` for Phala CVM deployments
 - `.github/modal-policy.jsonc` for reviewed Modal deployments of existing images
 - `.github/dist-policy.jsonc` for publishing built binaries to validators ([docs/validator-dist.md](docs/validator-dist.md))
-- `.github/terraform-policy.jsonc` for Terragrunt plans on pull requests ([docs/terraform.md](docs/terraform.md))
+- `.github/terraform-policy.jsonc` for Terragrunt plans and reviewed applies ([docs/terraform.md](docs/terraform.md))
 
 Modal's capped schema, credential boundary, exact zk-email-prover migration
 example and release/adoption prerequisites are in [docs/modal.md](docs/modal.md).

@@ -1,8 +1,12 @@
-# Terraform plans
+# Terraform plans and applies
 
-`terraform.yml` plans a Terragrunt stack on a pull request and shows the plan in
-the job summary. Its only operation is `plan`. It never applies, and it takes no
-lock. An apply in Actions would be a second operation here, not another workflow.
+`terraform.yml` runs a Terragrunt stack through two operations:
+
+- `plan`, on a pull request: plans the stack with a read-only role. The job
+  summary shows the plan and its fingerprint. It takes no lock.
+- `apply`, on a manual run from the default branch: plans again with the lock,
+  stops unless the fingerprint is the reviewed one, and applies that plan file.
+  It then requires an empty plan.
 
 A caller:
 
@@ -11,14 +15,22 @@ name: Terraform
 on:
   pull_request:
     paths: [environments/master/aws/example/**, aws/example/**]
+  workflow_dispatch:
+    inputs:
+      reviewed-plan:
+        description: Fingerprint of the plan you reviewed
+        required: true
+        type: string
 permissions:
   contents: read
   id-token: write
 jobs:
-  plan:
+  example:
     uses: burnt-labs/github-workflows/.github/workflows/terraform.yml@<sha> # vX.Y.Z
     with:
       stack: example
+      operation: ${{ github.event_name == 'workflow_dispatch' && 'apply' || 'plan' }}
+      reviewed-plan: ${{ inputs.reviewed-plan }}
 ```
 
 Do not pass `secrets: inherit`. The flow reads no secret.
@@ -37,6 +49,13 @@ Do not pass `secrets: inherit`. The flow reads no secret.
       "awsPlanRoleArn": "arn:aws:iam::123456789012:role/terraform-example-github-plan",
       // Optional. Set it when the provider block names an AWS profile.
       "awsProfile": "example-master",
+      // Optional. Without it the stack cannot be applied through this flow.
+      "apply": {
+        "awsRoleArn": "arn:aws:iam::123456789012:role/terraform-example-github-apply",
+        "githubEnvironment": "aws-example",
+        // GitHub logins that may start an apply.
+        "approvers": ["a-person"],
+      },
     },
   },
 }
@@ -44,6 +63,24 @@ Do not pass `secrets: inherit`. The flow reads no secret.
 
 The Terraform and Terragrunt versions come from `.terraform-version` and
 `.terragrunt-version` at the root of the consumer repository.
+
+## The approval gate
+
+Environment protection with required reviewers needs GitHub Enterprise on a
+private repository. This flow works without it: the person who approves starts
+the apply and passes the fingerprint of the plan they read. Enforce that in AWS,
+not only here. AWS STS can check these GitHub claims in the apply role's trust
+policy:
+
+- `sub`: `repo:<owner>/<repository>:environment:<githubEnvironment>`, with the
+  default branch as the environment's only deployment branch;
+- `ref`: `refs/heads/<default branch>`;
+- `job_workflow_ref`: this workflow at the revision the caller pins;
+- `actor_id`: the approver's permanent GitHub ID.
+
+`actor_id` stays the same when another person re-runs a job, so the flow also
+checks who started the re-run. The gate identifies a GitHub account. Anyone who
+holds a token of that account that can start workflows passes it.
 
 ## The plan role
 
@@ -58,11 +95,16 @@ Its trust policy names `repo:<owner>/<repository>:pull_request` as the exact
 `sub`. The state object must exist first. Without `s3:ListBucket` on the whole
 bucket, S3 answers 403 for a missing object, and Terraform stops.
 
-## What fails the job
+## What stops a run
 
-- An event other than `pull_request`, or a branch in a fork.
+- A plan outside `pull_request`, or for a branch in a fork.
+- An apply outside `workflow_dispatch` on the default branch, or by a person the
+  stack does not name.
 - A policy with an unknown field, or a stack that is not in it.
-- A plan that destroys or replaces a resource. The summary still shows the plan.
+- A plan that destroys or replaces a resource, in both operations. The summary
+  still shows the plan.
+- An apply whose plan is not the reviewed one. The fingerprint is a SHA-256 over
+  every resource and output change with its values, and the configuration.
 
 Terraform masks values it knows are sensitive. Other values in the plan are
 readable by everyone who can read the repository's Actions runs.

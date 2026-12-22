@@ -5,8 +5,11 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import {
+  assertApplyContext,
   assertPlanContext,
+  assertReviewed,
   countChanges,
+  fingerprint,
   loadTerraformPolicy,
   maxPlanText,
   planFor,
@@ -19,6 +22,11 @@ const stack = {
   awsRegion: "us-east-1",
   awsPlanRoleArn: "arn:aws:iam::123456789012:role/terraform-example-plan",
   awsProfile: "example-master",
+  apply: {
+    awsRoleArn: "arn:aws:iam::123456789012:role/terraform-example-apply",
+    githubEnvironment: "aws-example",
+    approvers: ["a-person"],
+  },
 };
 const valid = (patch = {}) => ({
   schemaVersion: 1,
@@ -60,6 +68,16 @@ test("a complete policy validates and bad values are refused", () => {
     [valid({ awsRegion: "us-east-1\nx=y" }), /awsRegion/],
     [valid({ awsPlanRoleArn: "arn:aws:iam::1:user/x" }), /awsPlanRoleArn/],
     [valid({ awsProfile: "a b" }), /awsProfile/],
+    ...[
+      [{ approvers: [] }, /at least one/],
+      [{ approvers: ["some-app[bot]"] }, /approver/],
+      [{ awsRoleArn: stack.awsPlanRoleArn }, /differ from the plan role/],
+      [{ githubEnvironment: "preview-x" }, /githubEnvironment/],
+      [{ extra: 1 }, /unknown fields/],
+    ].map(([patch, message]) => [
+      valid({ apply: { ...stack.apply, ...patch } }),
+      message,
+    ]),
   ])
     assert.throws(() => validateTerraformPolicy(policy), message);
 });
@@ -88,16 +106,48 @@ test("the plan reads the pinned versions and refuses an undeclared stack", (t) =
   assert.deepEqual(planFor(root, policy, "example"), {
     "working-directory": stack.workingDirectory,
     "aws-region": "us-east-1",
-    "aws-plan-role-arn": stack.awsPlanRoleArn,
+    "aws-role-arn": stack.awsPlanRoleArn,
+    "github-environment": "",
     "aws-profile": "example-master",
     "terraform-version": "1.9.5",
     "terragrunt-version": "0.75.3",
   });
+  const apply = planFor(root, policy, "example", "apply");
+  assert.equal(apply["aws-role-arn"], stack.apply.awsRoleArn);
+  assert.equal(apply["github-environment"], "aws-example");
   assert.throws(() => planFor(root, policy, "other"), /not in the policy/);
   assert.throws(() => planFor(root, policy, "toString"), /not in the policy/);
   assert.throws(() => loadTerraformPolicy(root, "../x.jsonc"), /policy path/);
   fs.writeFileSync(path.join(root, ".terraform-version"), "latest\n");
   assert.throws(() => planFor(root, policy, "example"), /terraform-version/);
+});
+
+test("an apply needs an approver, the default branch and a fingerprint", () => {
+  const context = {
+    event: "workflow_dispatch",
+    ref: "refs/heads/main",
+    defaultBranch: "main",
+    actors: ["a-person", "a-person"],
+    reviewed: "a".repeat(64),
+  };
+  const run = (patch, policy = valid(), name = "example") =>
+    assertApplyContext(policy, name, { ...context, ...patch });
+  assert.doesNotThrow(() => run({}));
+  for (const [patch, message] of [
+    [{ event: "push" }, /workflow_dispatch/],
+    [{ event: "pull_request" }, /workflow_dispatch/],
+    [{ ref: "refs/heads/work" }, /default branch/],
+    [{ ref: "refs/tags/main" }, /default branch/],
+    [{ ref: "refs/heads/", defaultBranch: "" }, /default branch/],
+    [{ actors: ["other", "a-person"] }, /not an approver/],
+    [{ actors: ["a-person", "some-app[bot]"] }, /not an approver/],
+    [{ actors: ["a-person", undefined] }, /not an approver/],
+    [{ reviewed: "" }, /fingerprint/],
+    [{ reviewed: "abc" }, /fingerprint/],
+  ])
+    assert.throws(() => run(patch), message);
+  assert.throws(() => run({}, valid({ apply: undefined })), /no apply/);
+  assert.throws(() => run({}, valid(), "toString"), /no apply/);
 });
 
 const plan = (...changes) => ({
@@ -126,11 +176,40 @@ test("changes are counted and unknown actions count as destructive", () => {
   assert.throws(() => countChanges({ ...plan(), errored: true }), /incomplete/);
 });
 
+test("a fingerprint covers values and configuration, not order or clock", () => {
+  const change = (address, after) => ({
+    address,
+    change: { actions: ["create"], after },
+  });
+  const base = {
+    format_version: "1.2",
+    timestamp: "one",
+    resource_changes: [change("a", { x: 1, y: 2 }), change("b", {})],
+    configuration: { root_module: {} },
+  };
+  const same = {
+    ...base,
+    timestamp: "two",
+    resource_changes: [change("b", {}), change("a", { y: 2, x: 1 })],
+  };
+  const reviewed = fingerprint(base);
+  assert.doesNotThrow(() => assertReviewed(same, reviewed));
+  for (const other of [
+    { ...base, resource_changes: [change("a", { x: 1, y: 3 }), change("b")] },
+    { ...base, resource_changes: [] },
+    { ...base, output_changes: { o: { actions: ["create"] } } },
+    { ...base, configuration: { root_module: { resources: [] } } },
+  ])
+    assert.throws(() => assertReviewed(other, reviewed), /not the reviewed/);
+  assert.throws(() => assertReviewed(base, ""), /not the reviewed/);
+});
+
 test("the summary keeps the plan inside its fence and under GitHub's limit", () => {
   const counts = { import: 0, add: 2, change: 0, destroy: 0 };
-  const source = { commit: "abc", head: "def" };
+  const source = { commit: "abc", head: "def", fingerprint: "f0f0" };
   const summary = renderSummary("example", source, counts, "a\n```\n# b\n");
   assert.match(summary, /`abc`, the merge of pull request head `def`/);
+  assert.match(summary, /Plan fingerprint: `f0f0`/);
   assert.match(summary, /2 to add, 0 to change, 0 to destroy or replace/);
   assert.match(summary, /\n````\na\n```\n# b\n````\n$/);
   const long = renderSummary("example", source, counts, "x".repeat(2e6));
@@ -150,6 +229,7 @@ test("the bundle writes outputs, shows the plan, and fails on a destroy", (t) =>
         cwd: root,
         encoding: "utf8",
         env: {
+          TERRAFORM_OPERATION: "plan",
           TERRAFORM_STACK: "example",
           SOURCE_SHA: "abc",
           SOURCE_HEAD_SHA: "def",
@@ -180,16 +260,26 @@ test("the bundle writes outputs, shows the plan, and fails on a destroy", (t) =>
     file("plan.json"),
     JSON.stringify(plan({ actions: ["create"] })),
   );
-  assert.equal(run("summary").status, 0);
+  assert.equal(run("review").status, 0);
   fs.writeFileSync(
     file("plan.json"),
     JSON.stringify(plan({ actions: ["delete"] })),
   );
-  const destroy = run("summary");
+  const destroy = run("review");
   assert.equal(destroy.status, 1);
   assert.match(destroy.stderr, /destroys or replaces 1/);
   assert.equal(
     fs.readFileSync(file("summary"), "utf8").match(/the plan/g).length,
     2,
   );
+
+  // An apply passes only with the fingerprint of the same plan.
+  const create = plan({ actions: ["create"] });
+  fs.writeFileSync(file("plan.json"), JSON.stringify(create));
+  const apply = (reviewed) =>
+    run("review", { TERRAFORM_OPERATION: "apply", REVIEWED_PLAN: reviewed });
+  assert.equal(apply(fingerprint(create)).status, 0);
+  assert.match(apply("0".repeat(64)).stderr, /not the reviewed plan/);
+  assert.match(apply("").stderr, /not the reviewed plan/);
+  assert.equal(run("policy", { TERRAFORM_OPERATION: "destroy" }).status, 1);
 });

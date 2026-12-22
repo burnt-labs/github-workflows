@@ -1,7 +1,9 @@
-// Terragrunt plans on pull requests. The consumer declares its stacks in
+// Terragrunt plans on pull requests, and the apply of a reviewed plan from the
+// default branch. The consumer declares its stacks in
 // `.github/terraform-policy.jsonc`; this file owns validation, the invocation
-// guard and the plan summary. The flow takes no secret: the plan runs
-// pull-request code, so its only credential is the stack's read-only AWS role.
+// guards, the plan fingerprint and the summary. The flow takes no secret: its
+// only credentials are the stack's AWS roles.
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { getNodeValue, parseTree } from "jsonc-parser";
@@ -9,6 +11,9 @@ import { getNodeValue, parseTree } from "jsonc-parser";
 export const defaultPolicyPath = ".github/terraform-policy.jsonc";
 // GitHub drops a job summary over 1 MiB.
 export const maxPlanText = 900 * 1024;
+
+const roleArn = /^arn:aws:iam::[0-9]{12}:role\/[A-Za-z0-9+=,.@_/-]+$/;
+const fingerprintPattern = /^[0-9a-f]{64}$/;
 
 function check(condition, message) {
   if (!condition) throw new Error(`Terraform ${message}`);
@@ -40,6 +45,27 @@ function relative(value, label) {
   );
 }
 
+function validateApply(apply, planRoleArn, label) {
+  object(apply, ["awsRoleArn", "githubEnvironment", "approvers"], label);
+  text(apply.awsRoleArn, roleArn, `${label} awsRoleArn`);
+  check(
+    apply.awsRoleArn !== planRoleArn,
+    `${label} awsRoleArn must differ from the plan role`,
+  );
+  text(
+    apply.githubEnvironment,
+    /^(?!preview(?:-|$))[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/,
+    `${label} githubEnvironment`,
+  );
+  check(
+    Array.isArray(apply.approvers) && apply.approvers.length > 0,
+    `${label} approvers must name at least one GitHub login`,
+  );
+  // An App login ends in [bot], which this pattern refuses.
+  for (const login of apply.approvers)
+    text(login, /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/, `${label} approver`);
+}
+
 export function validateTerraformPolicy(policy) {
   object(policy, ["schemaVersion", "stacks"], "policy");
   check(policy.schemaVersion === 1, "schemaVersion must be 1");
@@ -54,7 +80,13 @@ export function validateTerraformPolicy(policy) {
     text(name, /^[a-z0-9][a-z0-9-]{0,62}$/, "stack name");
     object(
       stack,
-      ["workingDirectory", "awsRegion", "awsPlanRoleArn", "awsProfile"],
+      [
+        "workingDirectory",
+        "awsRegion",
+        "awsPlanRoleArn",
+        "awsProfile",
+        "apply",
+      ],
       `stack ${name}`,
     );
     relative(stack.workingDirectory, `stack ${name} workingDirectory`);
@@ -63,17 +95,15 @@ export function validateTerraformPolicy(policy) {
       /^[a-z]{2}(?:-[a-z]+)+-[0-9]$/,
       `stack ${name} awsRegion`,
     );
-    text(
-      stack.awsPlanRoleArn,
-      /^arn:aws:iam::[0-9]{12}:role\/[A-Za-z0-9+=,.@_/-]+$/,
-      `stack ${name} awsPlanRoleArn`,
-    );
+    text(stack.awsPlanRoleArn, roleArn, `stack ${name} awsPlanRoleArn`);
     if (stack.awsProfile !== undefined)
       text(
         stack.awsProfile,
         /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/,
         `stack ${name} awsProfile`,
       );
+    if (stack.apply !== undefined)
+      validateApply(stack.apply, stack.awsPlanRoleArn, `stack ${name} apply`);
   }
   return policy;
 }
@@ -99,13 +129,40 @@ export function assertPlanContext({ event, repository, headRepository }) {
   );
 }
 
+// Only a person the stack names may apply, by hand and from the default branch.
+// A re-run keeps the first actor, so the person who re-runs is checked as well.
+export function assertApplyContext(
+  policy,
+  name,
+  { event, ref, defaultBranch, actors, reviewed },
+) {
+  const apply = Object.hasOwn(policy.stacks, name)
+    ? policy.stacks[name].apply
+    : undefined;
+  check(apply, `stack ${name} declares no apply`);
+  check(event === "workflow_dispatch", "apply runs only on workflow_dispatch");
+  check(
+    defaultBranch && ref === `refs/heads/${defaultBranch}`,
+    "apply runs only from the default branch",
+  );
+  for (const actor of actors)
+    check(
+      apply.approvers.includes(actor),
+      `apply was started by ${actor || "nobody"}, who is not an approver`,
+    );
+  check(
+    fingerprintPattern.test(reviewed ?? ""),
+    "apply needs the fingerprint of the reviewed plan",
+  );
+}
+
 function version(root, file) {
   const value = fs.readFileSync(path.join(root, file), "utf8").trim();
   text(value, /^[0-9]+\.[0-9]+\.[0-9]+$/, file);
   return value;
 }
 
-export function planFor(root, policy, name) {
+export function planFor(root, policy, name, operation = "plan") {
   check(
     typeof name === "string" && Object.hasOwn(policy.stacks, name),
     "stack is not in the policy",
@@ -118,7 +175,10 @@ export function planFor(root, policy, name) {
   return {
     "working-directory": stack.workingDirectory,
     "aws-region": stack.awsRegion,
-    "aws-plan-role-arn": stack.awsPlanRoleArn,
+    "aws-role-arn":
+      operation === "apply" ? stack.apply.awsRoleArn : stack.awsPlanRoleArn,
+    "github-environment":
+      operation === "apply" ? stack.apply.githubEnvironment : "",
     "aws-profile": stack.awsProfile ?? "",
     "terraform-version": version(root, ".terraform-version"),
     "terragrunt-version": version(root, ".terragrunt-version"),
@@ -144,7 +204,41 @@ export function countChanges(plan) {
   return counts;
 }
 
-export function renderSummary(name, { commit, head }, counts, planText) {
+const sorted = (value) => {
+  if (Array.isArray(value)) return value.map(sorted);
+  if (value && typeof value === "object")
+    return Object.fromEntries(
+      Object.keys(value)
+        .sort()
+        .map((key) => [key, sorted(value[key])]),
+    );
+  return value;
+};
+
+// Identifies what a plan would do: every resource and output change with its
+// values, plus the configuration, which also holds what a plan text leaves out
+// (a provisioner, for example). Two plans with one fingerprint do the same.
+export function fingerprint(plan) {
+  const { resource_changes = [], output_changes = {}, configuration } = plan;
+  const changes = resource_changes.toSorted((a, b) =>
+    `${a.address} ${a.deposed ?? ""}` < `${b.address} ${b.deposed ?? ""}`
+      ? -1
+      : 1,
+  );
+  return crypto
+    .createHash("sha256")
+    .update(JSON.stringify(sorted({ changes, output_changes, configuration })))
+    .digest("hex");
+}
+
+export function assertReviewed(plan, reviewed) {
+  check(
+    fingerprintPattern.test(reviewed ?? "") && fingerprint(plan) === reviewed,
+    "plan is not the reviewed plan: review the new plan and start again",
+  );
+}
+
+export function renderSummary(name, source, counts, planText) {
   const bytes = Buffer.from(planText);
   const shown =
     bytes.length > maxPlanText
@@ -156,10 +250,15 @@ export function renderSummary(name, { commit, head }, counts, planText) {
     ...[...shown.matchAll(/`+/g)].map(([run]) => run.length),
   );
   const fence = "`".repeat(longest + 1);
+  const from = source.head
+    ? `\`${source.commit}\`, the merge of pull request head \`${source.head}\` into its base branch`
+    : `\`${source.commit}\``;
   return [
     `### Terraform plan: ${name}`,
     "",
-    `${counts.import} to import, ${counts.add} to add, ${counts.change} to change, ${counts.destroy} to destroy or replace. Planned from \`${commit}\`, the merge of pull request head \`${head}\` into its base branch. Nothing was applied.`,
+    `${counts.import} to import, ${counts.add} to add, ${counts.change} to change, ${counts.destroy} to destroy or replace. Planned from ${from}.`,
+    "",
+    `Plan fingerprint: \`${source.fingerprint}\``,
     "",
     fence,
     shown,
