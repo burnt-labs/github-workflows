@@ -56,7 +56,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: burnt-labs/github-workflows
-          ref: ac0c1065f1e2bf95d36dfccb97ebcd0ea61961c2 # unreleased
+          ref: 2c5d9a06929608a5e1677479642a9cf5a19faf33 # unreleased
           path: .burnt-workflows
           persist-credentials: false
       - name: Validate source and policy
