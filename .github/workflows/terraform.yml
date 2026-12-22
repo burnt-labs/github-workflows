@@ -193,6 +193,22 @@ jobs:
           ref: 345331b350cdacbd1281b11b44d11c965077f77c # unreleased
           path: .burnt-workflows
           persist-credentials: false
+      # A re-run of this job alone reuses the first result of the policy job, so
+      # check who started this attempt here too.
+      - name: Validate source, approver and policy again
+        env:
+          TERRAFORM_OPERATION: ${{ inputs.operation }}
+          TERRAFORM_STACK: ${{ inputs.stack }}
+          TERRAFORM_POLICY_PATH: ${{ inputs.terraform-policy-path }}
+          REVIEWED_PLAN: ${{ inputs.reviewed-plan }}
+          SOURCE_EVENT: ${{ github.event_name }}
+          SOURCE_REF: ${{ github.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          SOURCE_ACTOR: ${{ github.actor }}
+          SOURCE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          SOURCE_REPOSITORY: ${{ github.repository }}
+          SOURCE_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: node .burnt-workflows/scripts/terraform.bundle.mjs policy
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:

@@ -2626,7 +2626,20 @@ test("Terraform plans read-only and applies only the reviewed plan", () => {
   // applies that file.
   assert.match(apply.environment.name, /outputs\.github-environment/);
   assert.equal(apply.concurrency["cancel-in-progress"], false);
+  // A re-run of the apply job alone does not repeat the policy job, so the apply
+  // job makes the same check itself, before it gets AWS credentials.
+  const first =
+    policy.steps[index(policy, "Validate source, approver and policy")];
+  const again =
+    apply.steps[index(apply, "Validate source, approver and policy again")];
+  assert.equal(again.run, first.run);
+  assert.deepEqual(again.env, first.env);
+  assert.equal(
+    again.env.SOURCE_TRIGGERING_ACTOR,
+    "${{ github.triggering_actor }}",
+  );
   const order = [
+    "Validate source, approver and policy again",
     "Assume the apply role",
     "Plan",
     "Refuse anything but the reviewed plan",

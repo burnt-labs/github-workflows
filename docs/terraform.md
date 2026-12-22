@@ -78,8 +78,8 @@ policy:
 - `job_workflow_ref`: this workflow at the revision the caller pins;
 - `actor_id`: the approver's permanent GitHub ID.
 
-`actor_id` stays the same when another person re-runs a job, so the flow also
-checks who started the re-run. The gate identifies a GitHub account. Anyone who
+`actor_id` stays the same when another person re-runs a job, so the apply job
+also checks who started each attempt. The gate identifies a GitHub account. Anyone who
 holds a token of that account that can start workflows passes it.
 
 ## The plan role
