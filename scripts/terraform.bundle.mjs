@@ -1255,7 +1255,12 @@ var sorted = (value) => {
   return value;
 };
 function fingerprint(plan) {
-  const { resource_changes = [], output_changes = {}, configuration } = plan;
+  const {
+    resource_changes = [],
+    output_changes = {},
+    variables = {},
+    configuration,
+  } = plan;
   const changes = resource_changes.toSorted((a, b) =>
     `${a.address} ${a.deposed ?? ""}` < `${b.address} ${b.deposed ?? ""}`
       ? -1
@@ -1263,7 +1268,11 @@ function fingerprint(plan) {
   );
   return crypto
     .createHash("sha256")
-    .update(JSON.stringify(sorted({ changes, output_changes, configuration })))
+    .update(
+      JSON.stringify(
+        sorted({ changes, output_changes, variables, configuration }),
+      ),
+    )
     .digest("hex");
 }
 function assertReviewed(plan, reviewed) {

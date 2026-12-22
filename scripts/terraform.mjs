@@ -216,10 +216,15 @@ const sorted = (value) => {
 };
 
 // Identifies what a plan would do: every resource and output change with its
-// values, plus the configuration, which also holds what a plan text leaves out
-// (a provisioner, for example). Two plans with one fingerprint do the same.
+// values, the input variables, and the configuration. The last two also cover
+// what a plan text leaves out, such as a provisioner command.
 export function fingerprint(plan) {
-  const { resource_changes = [], output_changes = {}, configuration } = plan;
+  const {
+    resource_changes = [],
+    output_changes = {},
+    variables = {},
+    configuration,
+  } = plan;
   const changes = resource_changes.toSorted((a, b) =>
     `${a.address} ${a.deposed ?? ""}` < `${b.address} ${b.deposed ?? ""}`
       ? -1
@@ -227,7 +232,11 @@ export function fingerprint(plan) {
   );
   return crypto
     .createHash("sha256")
-    .update(JSON.stringify(sorted({ changes, output_changes, configuration })))
+    .update(
+      JSON.stringify(
+        sorted({ changes, output_changes, variables, configuration }),
+      ),
+    )
     .digest("hex");
 }
 

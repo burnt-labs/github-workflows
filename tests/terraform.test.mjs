@@ -199,6 +199,7 @@ test("a fingerprint covers values and configuration, not order or clock", () => 
     { ...base, resource_changes: [] },
     { ...base, output_changes: { o: { actions: ["create"] } } },
     { ...base, configuration: { root_module: { resources: [] } } },
+    { ...base, variables: { release: { value: "2" } } },
   ])
     assert.throws(() => assertReviewed(other, reviewed), /not the reviewed/);
   assert.throws(() => assertReviewed(base, ""), /not the reviewed/);

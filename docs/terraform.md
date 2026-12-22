@@ -69,8 +69,9 @@ The Terraform and Terragrunt versions come from `.terraform-version` and
 Environment protection with required reviewers needs GitHub Enterprise on a
 private repository. This flow works without it: the person who approves starts
 the apply and passes the fingerprint of the plan they read. Enforce that in AWS,
-not only here. AWS STS can check these GitHub claims in the apply role's trust
-policy:
+not only here. AWS STS can check these GitHub claims by name in the apply role's
+trust policy (the GitHub tab under "Available keys for AWS OIDC federation" in the
+[IAM condition key reference](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html)):
 
 - `sub`: `repo:<owner>/<repository>:environment:<githubEnvironment>`, with the
   default branch as the environment's only deployment branch;
@@ -104,7 +105,8 @@ bucket, S3 answers 403 for a missing object, and Terraform stops.
 - A plan that destroys or replaces a resource, in both operations. The summary
   still shows the plan.
 - An apply whose plan is not the reviewed one. The fingerprint is a SHA-256 over
-  every resource and output change with its values, and the configuration.
+  every resource and output change with its values, the input variables and the
+  configuration.
 
 Terraform masks values it knows are sensitive. Other values in the plan are
 readable by everyone who can read the repository's Actions runs.
