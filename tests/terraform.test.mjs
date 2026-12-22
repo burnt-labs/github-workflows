@@ -128,10 +128,12 @@ test("changes are counted and unknown actions count as destructive", () => {
 
 test("the summary keeps the plan inside its fence and under GitHub's limit", () => {
   const counts = { import: 0, add: 2, change: 0, destroy: 0 };
-  const summary = renderSummary("example", "abc", counts, "a\n```\n# b\n");
+  const source = { commit: "abc", head: "def" };
+  const summary = renderSummary("example", source, counts, "a\n```\n# b\n");
+  assert.match(summary, /`abc`, the merge of pull request head `def`/);
   assert.match(summary, /2 to add, 0 to change, 0 to destroy or replace/);
   assert.match(summary, /\n````\na\n```\n# b\n````\n$/);
-  const long = renderSummary("example", "abc", counts, "x".repeat(2e6));
+  const long = renderSummary("example", source, counts, "x".repeat(2e6));
   assert.ok(Buffer.byteLength(long) < 1024 * 1024);
   assert.ok(long.length > maxPlanText);
   assert.match(long, /cut: the full plan is in the job log/);
@@ -150,6 +152,7 @@ test("the bundle writes outputs, shows the plan, and fails on a destroy", (t) =>
         env: {
           TERRAFORM_STACK: "example",
           SOURCE_SHA: "abc",
+          SOURCE_HEAD_SHA: "def",
           GITHUB_OUTPUT: file("output"),
           GITHUB_STEP_SUMMARY: file("summary"),
           PLAN_JSON: file("plan.json"),

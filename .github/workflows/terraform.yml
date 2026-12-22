@@ -36,7 +36,8 @@ jobs:
       id-token: write # the stack's read-only AWS role, through GitHub OIDC
     env:
       TERRAFORM_STACK: ${{ inputs.stack }}
-      SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+      SOURCE_SHA: ${{ github.sha }} # the merge commit that the checkout uses
+      SOURCE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
     steps:
       - name: Validate operation
         env:
@@ -49,6 +50,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: ${{ github.sha }}
           persist-credentials: false
       - name: Reserve central tools directory
         run: test ! -e .burnt-workflows && test ! -L .burnt-workflows

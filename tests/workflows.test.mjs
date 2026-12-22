@@ -2606,7 +2606,13 @@ test("Terraform plans with a read-only role, no secrets and no apply", () => {
   assert.match(source, /operation must be plan/);
   assert.match(source, /-lock=false/);
 
+  // The summary names the commit that was planned.
   const index = (name) => job.steps.findIndex((step) => step.name === name);
+  assert.equal(
+    job.steps[index("Checkout repository")].with.ref,
+    "${{ github.sha }}",
+  );
+  assert.equal(job.env.SOURCE_SHA, "${{ github.sha }}");
   const role = index("Assume the read-only plan role");
   assert.ok(index("Validate source and policy") < role);
   assert.ok(role < index("Plan"));

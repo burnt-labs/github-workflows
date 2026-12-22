@@ -43,7 +43,7 @@ try {
       required("GITHUB_STEP_SUMMARY"),
       renderSummary(
         stack,
-        required("SOURCE_SHA"),
+        { commit: required("SOURCE_SHA"), head: required("SOURCE_HEAD_SHA") },
         counts,
         fs.readFileSync(required("PLAN_TEXT"), "utf8"),
       ),

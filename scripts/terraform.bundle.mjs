@@ -1191,7 +1191,7 @@ function countChanges(plan) {
   }
   return counts;
 }
-function renderSummary(name, commit, counts, planText) {
+function renderSummary(name, { commit, head }, counts, planText) {
   const bytes = Buffer.from(planText);
   const shown =
     bytes.length > maxPlanText
@@ -1206,7 +1206,7 @@ function renderSummary(name, commit, counts, planText) {
   return [
     `### Terraform plan: ${name}`,
     "",
-    `${counts.import} to import, ${counts.add} to add, ${counts.change} to change, ${counts.destroy} to destroy or replace. Planned from pull request head \`${commit}\`. Nothing was applied.`,
+    `${counts.import} to import, ${counts.add} to add, ${counts.change} to change, ${counts.destroy} to destroy or replace. Planned from \`${commit}\`, the merge of pull request head \`${head}\` into its base branch. Nothing was applied.`,
     "",
     fence,
     shown,
@@ -1253,7 +1253,7 @@ try {
       required("GITHUB_STEP_SUMMARY"),
       renderSummary(
         stack,
-        required("SOURCE_SHA"),
+        { commit: required("SOURCE_SHA"), head: required("SOURCE_HEAD_SHA") },
         counts,
         fs2.readFileSync(required("PLAN_TEXT"), "utf8"),
       ),
