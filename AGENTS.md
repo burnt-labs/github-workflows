@@ -111,7 +111,7 @@ migration status are in `.agents/plans/phala-single-flow.md`:
 
 ## The flows
 
-Thirteen workflows. Eleven are entry points; two are internal.
+Fourteen workflows. Twelve are entry points; two are internal.
 
 | Workflow                 | Called by                   | Purpose                                           |
 | ------------------------ | --------------------------- | ------------------------------------------------- |
@@ -126,6 +126,7 @@ Thirteen workflows. Eleven are entry points; two are internal.
 | `phala-deploy.yml`       | consumer                    | Deploy, set up, update or reseal a Phala CVM      |
 | `modal-deploy.yml`       | consumer                    | Deploy a reviewed Modal target and existing image |
 | `validator-dist.yml`     | consumer                    | Publish built binaries to the validator service   |
+| `terraform.yml`          | consumer                    | Plan a Terragrunt stack, apply a reviewed plan    |
 | `cloudflare-version.yml` | internal                    | One `wrangler versions upload` or `deploy`        |
 | `npm-publish.yml`        | internal                    | One `npm publish` via OIDC trusted publishing     |
 
@@ -150,6 +151,14 @@ credential boundary and what `publish` verifies are in
 tag pattern, GitHub Environment (the approval gate), the secret holding the admin
 token, and the files to package. A new need on this platform is a new operation
 of that flow.
+
+### terraform-policy.jsonc
+
+Terragrunt stacks go through `terraform.yml`; the schema, the approval gate and
+the limits of both AWS roles are in [docs/terraform.md](docs/terraform.md). The
+plan runs pull-request code, so the flow declares no secrets and plans with a
+read-only role. An apply is a manual run by a named approver, and it applies only
+the plan whose fingerprint they reviewed.
 
 ### modal-policy.jsonc
 

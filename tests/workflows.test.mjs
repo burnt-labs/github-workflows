@@ -2590,3 +2590,81 @@ test("validator distribution publishes only from policy, behind an environment, 
   // The credential never reaches a dependency install or a consumer command.
   assert.doesNotMatch(source, /npm |pnpm |yarn /);
 });
+
+test("Terraform plans read-only and applies only the reviewed plan", () => {
+  const source = fs.readFileSync(`${directory}/terraform.yml`, "utf8");
+  const workflow = parse(source);
+  assert.deepEqual(Object.keys(workflow.jobs), ["policy", "plan", "apply"]);
+  assert.deepEqual(workflow.permissions, { contents: "read" });
+  const { policy, plan, apply } = workflow.jobs;
+
+  // The plan runs pull-request code, so no secret or token may be in reach.
+  assert.equal(workflow.on.workflow_call.secrets, undefined);
+  assert.doesNotMatch(source, /secrets[.[]|github\.token|GITHUB_TOKEN/);
+  assert.doesNotMatch(
+    source,
+    /terragrunt (?:destroy|import|state)|auto-approve/,
+  );
+
+  // Nothing gets AWS credentials before the policy job accepts the run.
+  assert.equal(policy.permissions, undefined);
+  assert.equal(plan.if, "inputs.operation == 'plan'");
+  assert.equal(apply.if, "inputs.operation == 'apply'");
+  const index = (job, name) => job.steps.findIndex((s) => s.name === name);
+  for (const job of [plan, apply]) {
+    assert.equal(job.needs, "policy");
+    assert.deepEqual(job.permissions, {
+      contents: "read",
+      "id-token": "write",
+    });
+    assert.equal(job.env.SOURCE_SHA, "${{ github.sha }}");
+  }
+  assert.doesNotMatch(JSON.stringify(plan), /terragrunt apply/);
+  assert.equal(plan.environment, undefined);
+
+  // The apply is bound to its environment, compares the plan it just made, and
+  // applies that file.
+  assert.match(apply.environment.name, /outputs\.github-environment/);
+  assert.equal(apply.concurrency["cancel-in-progress"], false);
+  // A re-run of the apply job alone does not repeat the policy job, so the apply
+  // job makes the same check itself, before it gets AWS credentials.
+  const first =
+    policy.steps[index(policy, "Validate source, approver and policy")];
+  const again =
+    apply.steps[index(apply, "Validate source, approver and policy again")];
+  assert.equal(again.run, first.run);
+  assert.deepEqual(again.env, first.env);
+  assert.equal(
+    again.env.SOURCE_TRIGGERING_ACTOR,
+    "${{ github.triggering_actor }}",
+  );
+  const order = [
+    "Validate source, approver and policy again",
+    "Assume the apply role",
+    "Plan",
+    "Refuse anything but the reviewed plan",
+    "Apply the reviewed plan",
+  ].map((name) => index(apply, name));
+  assert.ok(
+    order.every((at, i) => at > (order[i - 1] ?? -1)),
+    order.join(),
+  );
+  assert.match(
+    apply.steps[order.at(-1)].run,
+    /apply .*"\$RUNNER_TEMP\/tfplan"$/,
+  );
+  assert.ok(
+    apply.steps.every((step) => !step.if && !step["continue-on-error"]),
+  );
+
+  const checkouts = [policy, plan, apply].flatMap((job) =>
+    job.steps.filter((s) => s.uses?.startsWith("actions/checkout")),
+  );
+  for (const step of checkouts)
+    assert.equal(step.with["persist-credentials"], false);
+  const tools = checkouts.filter((step) => step.with.repository);
+  assert.equal(new Set(tools.map((step) => step.with.ref)).size, 1);
+  assert.equal(tools.length, 3);
+  for (const step of checkouts.filter((s) => !s.with.repository))
+    assert.equal(step.with.ref, "${{ github.sha }}");
+});
