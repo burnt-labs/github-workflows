@@ -73,7 +73,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: burnt-labs/github-workflows
-          ref: e07a6b052bd0c9956956de852fdd7e0e4fd36a96 # unreleased
+          ref: b77ebbe25cbf9f96717b4f38f80d3e7541623ebf # unreleased
           path: tools
           persist-credentials: false
       - name: Require an approver's review of this commit
@@ -111,7 +111,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: burnt-labs/github-workflows
-          ref: e07a6b052bd0c9956956de852fdd7e0e4fd36a96 # unreleased
+          ref: b77ebbe25cbf9f96717b4f38f80d3e7541623ebf # unreleased
           path: tools
           persist-credentials: false
       # A re-run of this job alone reuses the first result of the policy job.
@@ -201,7 +201,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: burnt-labs/github-workflows
-          ref: e07a6b052bd0c9956956de852fdd7e0e4fd36a96 # unreleased
+          ref: b77ebbe25cbf9f96717b4f38f80d3e7541623ebf # unreleased
           path: tools
           persist-credentials: false
       # A re-run of this job alone reuses the first result of the policy job.
