@@ -1,0 +1,114 @@
+name: Burnt Terraform
+
+# One entry flow for Terragrunt stacks. The first operation is `plan`: plan one
+# policy-declared stack against its real state on a pull request and put the
+# plan in the job summary. It never applies. The plan runs pull-request code, so
+# this flow declares no secrets, and the policy names a read-only AWS role.
+
+on:
+  workflow_call:
+    inputs:
+      operation:
+        description: plan shows what an apply would change and applies nothing
+        required: false
+        default: plan
+        type: string
+      stack:
+        description: Exact stack key from the Terraform policy
+        required: true
+        type: string
+      terraform-policy-path:
+        description: Repository-relative Terraform policy
+        required: false
+        default: .github/terraform-policy.jsonc
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    name: Plan ${{ inputs.stack }}
+    runs-on: ubicloud-standard-2
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      id-token: write # the stack's read-only AWS role, through GitHub OIDC
+    env:
+      TERRAFORM_STACK: ${{ inputs.stack }}
+      SOURCE_SHA: ${{ github.event.pull_request.head.sha }}
+    steps:
+      - name: Validate operation
+        env:
+          TERRAFORM_OPERATION: ${{ inputs.operation }}
+        run: |
+          if [ "$TERRAFORM_OPERATION" != plan ]; then
+            echo "::error::operation must be plan"
+            exit 1
+          fi
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Reserve central tools directory
+        run: test ! -e .burnt-workflows && test ! -L .burnt-workflows
+      - name: Checkout central Terraform tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: burnt-labs/github-workflows
+          ref: ac0c1065f1e2bf95d36dfccb97ebcd0ea61961c2 # unreleased
+          path: .burnt-workflows
+          persist-credentials: false
+      - name: Validate source and policy
+        id: policy
+        env:
+          TERRAFORM_POLICY_PATH: ${{ inputs.terraform-policy-path }}
+          SOURCE_EVENT: ${{ github.event_name }}
+          SOURCE_REPOSITORY: ${{ github.repository }}
+          SOURCE_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: node .burnt-workflows/scripts/terraform.bundle.mjs policy
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ steps.policy.outputs.terraform-version }}
+          terraform_wrapper: false
+      - name: Install Terragrunt
+        working-directory: ${{ runner.temp }}
+        env:
+          TERRAGRUNT_VERSION: ${{ steps.policy.outputs.terragrunt-version }}
+        run: |
+          set -euo pipefail
+          base="https://github.com/gruntwork-io/terragrunt/releases/download/v${TERRAGRUNT_VERSION}"
+          curl -fsSLO "$base/terragrunt_linux_amd64"
+          curl -fsSLO "$base/SHA256SUMS"
+          grep -E '  terragrunt_linux_amd64$' SHA256SUMS | sha256sum -c -
+          mkdir -p bin
+          install -m 0755 terragrunt_linux_amd64 bin/terragrunt
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+      # The environment serves the state backend, the named profile a provider
+      # block that asks for one.
+      - name: Assume the read-only plan role
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          role-to-assume: ${{ steps.policy.outputs.aws-plan-role-arn }}
+          aws-region: ${{ steps.policy.outputs.aws-region }}
+          aws-profile: ${{ steps.policy.outputs.aws-profile }}
+          output-env-credentials: true
+      # No lock: the role cannot write the lock table. Terragrunt's bucket
+      # checks need rights the role does not have.
+      - name: Plan
+        working-directory: ${{ steps.policy.outputs.working-directory }}
+        env:
+          TF_IN_AUTOMATION: "true"
+          TG_DISABLE_BUCKET_UPDATE: "true"
+          TG_TF_FORWARD_STDOUT: "true"
+        run: |
+          set -euo pipefail
+          terragrunt plan -input=false -lock=false -no-color -out="$RUNNER_TEMP/tfplan"
+          terragrunt show -no-color "$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/plan.txt"
+          terragrunt show -json "$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/plan.json"
+      - name: Summarize and refuse destroy or replace
+        env:
+          PLAN_JSON: ${{ runner.temp }}/plan.json
+          PLAN_TEXT: ${{ runner.temp }}/plan.txt
+        run: node .burnt-workflows/scripts/terraform.bundle.mjs summary

@@ -2590,3 +2590,32 @@ test("validator distribution publishes only from policy, behind an environment, 
   // The credential never reaches a dependency install or a consumer command.
   assert.doesNotMatch(source, /npm |pnpm |yarn /);
 });
+
+test("Terraform plans with a read-only role, no secrets and no apply", () => {
+  const source = fs.readFileSync(`${directory}/terraform.yml`, "utf8");
+  const workflow = parse(source);
+  assert.deepEqual(Object.keys(workflow.jobs), ["plan"]);
+  assert.deepEqual(workflow.permissions, { contents: "read" });
+  const job = workflow.jobs.plan;
+  assert.deepEqual(job.permissions, { contents: "read", "id-token": "write" });
+
+  // The plan runs pull-request code, so no secret or token may be in reach.
+  assert.equal(workflow.on.workflow_call.secrets, undefined);
+  assert.doesNotMatch(source, /secrets[.[]|github\.token|GITHUB_TOKEN/);
+  assert.doesNotMatch(source, /terragrunt (?:apply|destroy|import|state)/);
+  assert.match(source, /operation must be plan/);
+  assert.match(source, /-lock=false/);
+
+  const index = (name) => job.steps.findIndex((step) => step.name === name);
+  const role = index("Assume the read-only plan role");
+  assert.ok(index("Validate source and policy") < role);
+  assert.ok(role < index("Plan"));
+  assert.match(
+    job.steps[role].with["role-to-assume"],
+    /steps\.policy\.outputs\.aws-plan-role-arn/,
+  );
+  for (const step of job.steps.filter((s) =>
+    s.uses?.startsWith("actions/checkout"),
+  ))
+    assert.equal(step.with["persist-credentials"], false);
+});
