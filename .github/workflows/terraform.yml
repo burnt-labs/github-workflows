@@ -60,7 +60,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: burnt-labs/github-workflows
-          ref: 43e25de9626ceae25338a50864792cd7f17b4999 # unreleased
+          ref: 345331b350cdacbd1281b11b44d11c965077f77c # unreleased
           path: .burnt-workflows
           persist-credentials: false
       - name: Validate source, approver and policy
@@ -109,7 +109,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: burnt-labs/github-workflows
-          ref: 43e25de9626ceae25338a50864792cd7f17b4999 # unreleased
+          ref: 345331b350cdacbd1281b11b44d11c965077f77c # unreleased
           path: .burnt-workflows
           persist-credentials: false
       - name: Setup Terraform
@@ -190,7 +190,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: burnt-labs/github-workflows
-          ref: 43e25de9626ceae25338a50864792cd7f17b4999 # unreleased
+          ref: 345331b350cdacbd1281b11b44d11c965077f77c # unreleased
           path: .burnt-workflows
           persist-credentials: false
       - name: Setup Terraform
