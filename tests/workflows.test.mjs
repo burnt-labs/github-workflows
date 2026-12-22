@@ -2649,7 +2649,10 @@ test("Terraform plans read-only and applies only the reviewed plan", () => {
     order.every((at, i) => at > (order[i - 1] ?? -1)),
     order.join(),
   );
-  assert.match(apply.steps[order[3]].run, /apply .*"\$RUNNER_TEMP\/tfplan"$/);
+  assert.match(
+    apply.steps[order.at(-1)].run,
+    /apply .*"\$RUNNER_TEMP\/tfplan"$/,
+  );
   assert.ok(
     apply.steps.every((step) => !step.if && !step["continue-on-error"]),
   );
