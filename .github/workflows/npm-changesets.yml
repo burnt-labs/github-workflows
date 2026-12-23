@@ -265,7 +265,9 @@ jobs:
           const distTags = (name) => {
             try {
               const args = ["view", name, "dist-tags", "--json", "--prefer-online"];
-              return JSON.parse(execFileSync("npm", args, { encoding: "utf8" }));
+              const view = JSON.parse(execFileSync("npm", args, { encoding: "utf8" }));
+              // npm 12 wraps the object in an array; npm 11 does not.
+              return [].concat(view)[0] ?? {};
             } catch (error) {
               if (/"E404"/.test(error.stdout)) return {};
               throw error;

@@ -1928,6 +1928,9 @@ esac
   const stale = (...args) => run(...args).outputs.stale;
   assert.equal(stale("1.0.1", { latest: "1.0.0" }), "false");
   assert.equal(stale("1.0.0", { latest: "1.0.1" }), "true");
+  // npm 12 answers with an array around the object.
+  assert.equal(stale("1.0.1", [{ latest: "1.0.0" }]), "false");
+  assert.equal(stale("1.0.0", [{ latest: "1.0.1" }]), "true");
   // Prereleases order by semver, not as text.
   assert.equal(stale("1.0.0-alpha.10", { latest: "1.0.0-alpha.9" }), "false");
   assert.equal(stale("1.0.0", { latest: "1.0.0-alpha.9" }), "false");
