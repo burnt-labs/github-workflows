@@ -1852,7 +1852,7 @@ function runChangesetsStep(id, cwd, env = {}) {
   const step = parse(
     fs.readFileSync(`${directory}/npm-changesets.yml`, "utf8"),
   ).jobs.release.steps.find((step) => step.id === id);
-  const output = path.join(cwd, `.git/output-${id}`);
+  const output = path.join(cwd, `output-${id}`);
   fs.writeFileSync(output, "");
   const result = spawnSync("bash", ["-e", "-c", step.run], {
     cwd,
@@ -1872,105 +1872,78 @@ function runChangesetsStep(id, cwd, env = {}) {
   };
 }
 
-/** A repository whose origin is itself, with one published package. */
-function changesetsRepository(t) {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), "changesets-flow-"));
-  t.after(() => fs.rmSync(root, { recursive: true }));
-  const git = (...args) => {
-    const result = spawnSync("git", args, {
-      cwd: root,
-      encoding: "utf8",
-      env: {
-        ...process.env,
-        GIT_CONFIG_GLOBAL: os.devNull,
-        GIT_CONFIG_SYSTEM: os.devNull,
-        GIT_AUTHOR_NAME: "t",
-        GIT_AUTHOR_EMAIL: "t@example.com",
-        GIT_COMMITTER_NAME: "t",
-        GIT_COMMITTER_EMAIL: "t@example.com",
-      },
-    });
-    assert.equal(result.status, 0, result.stderr);
-    return result.stdout.trim();
-  };
-  const write = (file, content) => {
-    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
-    fs.writeFileSync(path.join(root, file), content);
-  };
-  const commit = (message) => {
-    git("add", "-A");
-    git("commit", "-q", "-m", message);
-    return git("rev-parse", "HEAD");
-  };
-  const manifest = (version, extra = {}) =>
-    `${JSON.stringify({ name: "a", version, ...extra }, null, 2)}\n`;
-  const remove = (file) => fs.rmSync(path.join(root, file));
-  git("init", "-q", "-b", "main");
-  git("remote", "add", "origin", root);
-  write(".changeset/README.md", "# Changesets\n");
-  write(".changeset/config.json", "{}\n");
-  write("packages/a/package.json", manifest("1.0.0"));
-  return { root, write, remove, commit, manifest };
-}
-
 test("npm changesets flow holds the publish while a changeset is pending", (t) => {
-  const { root, write } = changesetsRepository(t);
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "changesets-pending-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const changeset = '---\n"a": patch\n---\n\nA change.\n';
+  fs.mkdirSync(path.join(root, ".changeset/pre"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".changeset/README.md"), "# Changesets\n");
+  fs.writeFileSync(path.join(root, ".changeset/config.json"), "{}\n");
   assert.equal(runChangesetsStep("pending", root).outputs.pending, "false");
   // Changesets a prerelease has already used are not pending.
-  write(".changeset/pre/used.md", '---\n"a": patch\n---\n\nUsed.\n');
+  fs.writeFileSync(path.join(root, ".changeset/pre/used.md"), changeset);
   assert.equal(runChangesetsStep("pending", root).outputs.pending, "false");
-  write(".changeset/new-one.md", '---\n"a": patch\n---\n\nNew.\n');
+  fs.writeFileSync(path.join(root, ".changeset/new-one.md"), changeset);
   const held = runChangesetsStep("pending", root);
   assert.equal(held.outputs.pending, "true");
   assert.match(held.stdout, /::notice::1 pending changeset\(s\)/);
 });
 
-test("npm changesets flow stands down only for a newer version", (t) => {
-  const { root, write, remove, commit, manifest } = changesetsRepository(t);
-  // Stands in for the Changesets CLI, which asks the registry: this run would
-  // publish a@1.0.0 and nothing else.
-  const bin = path.join(root, ".git/bin");
+test("npm changesets flow never moves a dist-tag backwards", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "changesets-fresh-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const globalRoot = spawnSync("npm", ["root", "--global"], {
+    encoding: "utf8",
+  }).stdout.trim();
+  // Stand-ins for the Changesets CLI and the registry.
+  const bin = path.join(root, "bin");
   fs.mkdirSync(bin);
   fs.writeFileSync(
     path.join(bin, "npx"),
+    '#!/bin/sh\n[ "$1 $2 $3 $4" = "--no changeset publish-plan --output" ] || exit 64\nprintf %s "$PLAN" > "$5"\n',
+    { mode: 0o755 },
+  );
+  fs.writeFileSync(
+    path.join(bin, "npm"),
     `#!/bin/sh
-[ "$*" = "--no changeset publish-plan --output $RUNNER_TEMP/publish-plan.json" ] || exit 64
-echo '{"version":1,"plan":[[{"kind":"publish","name":"a","version":"1.0.0"}]]}' > "$5"
+case "$1" in
+  root) echo "${globalRoot}" ;;
+  view) printf %s "$REGISTRY"; exit "$STATUS" ;;
+  *) exit 64 ;;
+esac
 `,
     { mode: 0o755 },
   );
-  commit("release 1.0.0");
-  const stale = () =>
+  const run = (version, registry, { status = 0, kind = "publish" } = {}) =>
     runChangesetsStep("freshness", root, {
       PATH: `${bin}:${process.env.PATH}`,
-      REF_NAME: "main",
-      RUNNER_TEMP: path.join(root, ".git"),
-    }).outputs.stale;
-  assert.equal(stale(), "false");
-  // A later commit that releases nothing must not cancel this release: it may
-  // carry a changeset, and then its own run publishes nothing either.
-  write(".changeset/next.md", '---\n"a": patch\n---\n\nNext.\n');
-  write(
-    "packages/a/package.json",
-    manifest("1.0.0", { dependencies: { b: "^2.0.0" } }),
+      RUNNER_TEMP: root,
+      PLAN: JSON.stringify({
+        version: 1,
+        plan: [[{ kind, name: "a", version, tag: "latest" }]],
+      }),
+      REGISTRY: JSON.stringify(registry),
+      STATUS: String(status),
+    });
+  const stale = (...args) => run(...args).outputs.stale;
+  assert.equal(stale("1.0.1", { latest: "1.0.0" }), "false");
+  assert.equal(stale("1.0.0", { latest: "1.0.1" }), "true");
+  // Prereleases order by semver, not as text.
+  assert.equal(stale("1.0.0-alpha.10", { latest: "1.0.0-alpha.9" }), "false");
+  assert.equal(stale("1.0.0", { latest: "1.0.0-alpha.9" }), "false");
+  assert.equal(stale("1.0.0-alpha.9", { latest: "1.0.0" }), "true");
+  // Only the tag this run would write counts.
+  assert.equal(stale("1.0.0", { next: "2.0.0-rc.1" }), "false");
+  // A package npm already has is only tagged in git, so nothing can move.
+  assert.equal(
+    stale("1.0.0", { latest: "1.0.1" }, { kind: "tag-only" }),
+    "false",
   );
-  write("package.json", manifest("1.0.0", { name: "root", private: true }));
-  write("tests/fixture/package.json", manifest("0.1.0"));
-  commit("feature with a changeset");
-  assert.equal(stale(), "false");
-  // Neither do versions of anything this run would not publish.
-  write("package.json", manifest("1.0.1", { name: "root", private: true }));
-  write("tests/fixture/package.json", manifest("0.2.0"));
-  commit("bump the private root and a fixture");
-  assert.equal(stale(), "false");
-  // Moving a package releases nothing by itself. Moving and bumping it does.
-  remove("packages/a/package.json");
-  write("packages/sdk/package.json", manifest("1.0.0"));
-  commit("move the package");
-  assert.equal(stale(), "false");
-  write("packages/sdk/package.json", manifest("1.0.1"));
-  commit("release 1.0.1 from the new path");
-  assert.equal(stale(), "true");
+  // The first publish of a package is a 404. Any other failure stops the run.
+  const missing = { error: { code: "E404" } };
+  assert.equal(stale("1.0.0", missing, { status: 1 }), "false");
+  const down = { error: { code: "E500" } };
+  assert.throws(() => run("1.0.0", down, { status: 1 }));
 });
 
 test("npm changesets post-publish check runs after any attempted publish", () => {

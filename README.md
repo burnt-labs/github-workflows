@@ -395,7 +395,7 @@ The flow publishes and does nothing else. To release:
 
 A push that still has changesets pending publishes nothing and ends green. If a
 publish fails, re-run that run. It picks up where it stopped, and it works after
-the branch has moved on, unless a newer version has landed.
+the branch has moved on, unless a newer version has been published.
 
 Its inputs are `publish-command` (default `npm run publish:packages`),
 `quality-policy-path`, and an optional `post-publish-command`. The caller grants

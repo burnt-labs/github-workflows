@@ -47,7 +47,7 @@
 # is resumable. It skips versions that already exist on the registry, so
 # re-running the failed run publishes only what is missing and then pushes the
 # tags. That works after the branch has moved on, as long as no newer version
-# has landed. Do not wait for the next push to finish the job: if it carries a
+# has been published. Do not wait for the next push to finish the job: if it carries a
 # changeset it publishes nothing. The pre-publish Build exists so that
 # build-class failures never reach the sequential publish at all; what a
 # partial publish can still mean is a registry-side failure, and the fix is
@@ -242,48 +242,47 @@ jobs:
       # The concurrency group serializes runs but does not order them: an
       # older push whose quality job finished late can enter the group after a
       # newer release, and publishing its older versions would move the npm
-      # dist-tags backwards. So a run stands down once the branch head has
-      # another version of a package this run would publish. Any other later
-      # commit does not matter, and must not stop the run: that commit may
-      # carry a changeset, in which case its own run publishes nothing and this
-      # release would be lost.
-      - name: Verify no newer version has landed
+      # dist-tags backwards. So a run stands down when npm already has a newer
+      # version under a tag it would write. Whether the branch has moved on is
+      # not the test: the newer commit may carry a changeset, in which case its
+      # own run publishes nothing and this release would be lost.
+      - name: Check that npm has nothing newer
         id: freshness
         if: steps.pending.outputs.pending == 'false'
-        # The ref name reaches the script through the environment, never
-        # interpolated into its source: a branch name is caller-controlled
-        # text, and expanding it inline would let shell syntax in the name
-        # execute.
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REF_NAME: ${{ github.ref_name }}
         run: |
-          # The checkout keeps no credentials, so a private repository needs
-          # them for this one fetch.
-          git -c credential.helper= -c credential.helper='!gh auth git-credential' \
-            fetch --quiet --no-tags origin "refs/heads/$REF_NAME"
-          # Changesets' own list of what it is about to publish. It leaves out
-          # private packages, fixtures and versions npm already has, so a
-          # change to one of those cannot stop a release.
+          # Changesets' own list of what it is about to publish, with the
+          # dist-tag for each package.
           npx --no changeset publish-plan --output "$RUNNER_TEMP/publish-plan.json"
-          # Compared by package name, so a package that moved still counts.
-          newer="$(awk -F '\t' '
-            NR == FNR { name[$1]; version[$0]; next }
-            ($1 in name) && !($0 in version) { print $1 " " $2 " is no longer the version on the branch" }
-          ' <(
-            git ls-tree -r --name-only FETCH_HEAD -- | grep -E '(^|/)package\.json$' |
-              while IFS= read -r manifest; do
-                git show "FETCH_HEAD:$manifest" |
-                  jq -r 'select(.name and .version) | "\(.name)\t\(.version)"'
-              done
-          ) <(jq -r '.plan[][] | "\(.name)\t\(.version)"' "$RUNNER_TEMP/publish-plan.json"))"
-          if [ -z "$newer" ]; then
-            echo "stale=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "stale=true" >> "$GITHUB_OUTPUT"
-            echo "$newer"
-            echo "::notice::$REF_NAME already has newer package versions; standing down in favor of that commit's run."
-          fi
+          SEMVER="$(npm root --global)/npm/node_modules/semver" node <<'NODE'
+          const { execFileSync } = require("node:child_process");
+          const fs = require("node:fs");
+          const semver = require(process.env.SEMVER);
+          const { plan } = JSON.parse(
+            fs.readFileSync(`${process.env.RUNNER_TEMP}/publish-plan.json`, "utf8"),
+          );
+          // A package that was never published is a 404, which is fine; any
+          // other failure to read the registry stops the run.
+          const distTags = (name) => {
+            try {
+              const args = ["view", name, "dist-tags", "--json", "--prefer-online"];
+              return JSON.parse(execFileSync("npm", args, { encoding: "utf8" }));
+            } catch (error) {
+              if (/"E404"/.test(error.stdout)) return {};
+              throw error;
+            }
+          };
+          let stale = false;
+          for (const { kind, name, version, tag } of plan.flat()) {
+            if (kind !== "publish") continue;
+            const current = distTags(name)[tag];
+            if (!current || !semver.gt(current, version)) continue;
+            stale = true;
+            console.log(
+              `::warning::npm already has ${name}@${current} as ${tag}, newer than ${version}. This run publishes nothing.`,
+            );
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `stale=${stale}\n`);
+          NODE
       # The publish subaction, not the root action: the root action switches to
       # opening a version pull request when it finds a changeset, and this one
       # cannot. It creates tags and releases through the GitHub API with the
