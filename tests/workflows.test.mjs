@@ -31,7 +31,7 @@ test("every action reference is pinned to a full commit SHA", () => {
   }
 });
 
-test("every direct job runs on an approved Ubicloud runner", () => {
+test("every direct job runs on an approved runner", () => {
   const approvedRunners = new Set([
     "ubicloud-standard-2",
     "ubicloud-standard-4",
@@ -43,6 +43,15 @@ test("every direct job runs on an approved Ubicloud runner", () => {
     const workflow = parse(fs.readFileSync(`${directory}/${name}`, "utf8"));
     for (const [jobName, job] of Object.entries(workflow.jobs)) {
       if (job.uses) continue;
+      if (name === "npm-changesets.yml" && jobName === "release") {
+        // npm refuses provenance from Ubicloud, and the organization has no
+        // `ubuntu-latest` capacity. Group and label are both needed.
+        assert.deepEqual(job["runs-on"], {
+          group: "github-linux",
+          labels: "github-amd64",
+        });
+        continue;
+      }
       assert.ok(
         approvedRunners.has(job["runs-on"]) ||
           (name === "cloudflare-version.yml" &&
@@ -1779,14 +1788,24 @@ test("npm publish runs package-scoped steps in the package directory", () => {
   }
 });
 
-test("npm changesets flow publishes with OIDC and API commits only", () => {
+test("npm changesets flow publishes with OIDC and never opens a pull request", () => {
   const source = fs.readFileSync(`${directory}/npm-changesets.yml`, "utf8");
   const workflow = parse(source);
   const release = workflow.jobs.release;
-  assert.equal(release.permissions["id-token"], "write");
+  // The exact grant: no pull-requests scope, because the organization does not
+  // let Actions create pull requests and the flow must not depend on it.
+  assert.deepEqual(release.permissions, {
+    contents: "write",
+    "id-token": "write",
+  });
+  assert.deepEqual(Object.keys(workflow.on.workflow_call.inputs).sort(), [
+    "post-publish-command",
+    "publish-command",
+    "quality-policy-path",
+  ]);
   // Serialization is enforced here, not trusted to the caller: concurrent
-  // runs force-update the changeset-release branch, and a cancel between
-  // publish and tagging leaves registry versions with nothing behind them.
+  // runs would publish the same versions, and a cancel between publish and
+  // tagging leaves registry versions with nothing behind them.
   assert.match(release.concurrency.group, /github\.repository/);
   assert.equal(release.concurrency["cancel-in-progress"], false);
   const checkout = release.steps.find((step) =>
@@ -1812,33 +1831,26 @@ test("npm changesets flow publishes with OIDC and API commits only", () => {
   );
   assert.match(validate.if, /workingDirectory != '\.'/);
   assert.match(validate.run, /repository root/);
+  // The publish subaction only. The root action opens a version pull request
+  // when it finds a changeset, and `version` exists for nothing else.
+  const actions = release.steps
+    .map((step) => step.uses)
+    .filter((uses) => uses?.startsWith("changesets/action"));
+  assert.equal(actions.length, 1);
+  assert.match(actions[0], /^changesets\/action\/publish@[0-9a-f]{40}$/);
+  assert.match(source, /changesets\/action\/publish@[0-9a-f]{40} # v2\./);
   const publish = release.steps.find((step) => step.id === "changesets");
-  // changesets/action v2 names: it throws on the v1 names and on
-  // commitMode before running anything, so pin the exact key set.
-  assert.match(publish.uses, /^changesets\/action@[0-9a-f]{40}$/);
-  assert.match(source, /changesets\/action@[0-9a-f]{40} # v2\./);
-  assert.deepEqual(Object.keys(publish.with).sort(), [
-    "commit-message",
-    "pr-title",
-    "publish-script",
-    "push-with-git-cli",
-    "version-script",
-  ]);
-  assert.equal(publish.with["pr-title"], "${{ inputs.pr-title }}");
-  assert.equal(publish.with["commit-message"], "${{ inputs.pr-commit }}");
-  assert.equal(publish.with["version-script"], "${{ inputs.version-command }}");
-  assert.equal(publish.with["publish-script"], "${{ inputs.publish-command }}");
-  // API pushes only: the git CLI has no credentials (checkout does not
-  // persist them), and AGENTS.md allows no git CLI write-back.
-  assert.equal(publish.with["push-with-git-cli"], false);
-  // v2 throws when GITHUB_TOKEN differs from the github-token input, whose
-  // default is the job token.
-  assert.equal(publish.with["github-token"], undefined);
-  assert.equal(publish.env.GITHUB_TOKEN, "${{ secrets.GITHUB_TOKEN }}");
-  // A stale run — one whose branch has already moved on — must stand down
-  // rather than force-update the version pull request backwards.
+  assert.deepEqual(publish.with, { script: "${{ inputs.publish-command }}" });
   assert.equal(publish.if, "steps.freshness.outputs.stale == 'false'");
-  assert.ok(release.steps.find((step) => step.id === "freshness"));
+  // Pending changesets are found on a small runner first, so an ordinary push
+  // never takes a GitHub-hosted one.
+  assert.deepEqual(release.needs, ["quality", "plan"]);
+  assert.equal(release.if, "needs.plan.outputs.pending == 'false'");
+  assert.equal(
+    workflow.jobs.plan.outputs.pending,
+    "${{ steps.pending.outputs.pending }}",
+  );
+  assert.equal(workflow.jobs.plan.permissions, undefined);
   // Provenance follows source visibility; the registry refuses it from
   // private repositories rather than degrading.
   assert.match(
@@ -1846,6 +1858,109 @@ test("npm changesets flow publishes with OIDC and API commits only", () => {
     /repository\.private == false/,
   );
   assert.match(source, /ACTIONS_ID_TOKEN_REQUEST_URL/);
+});
+
+/** Runs a step of the Changesets flow in `cwd`, returns its outputs. */
+function runChangesetsStep(id, cwd, env = {}) {
+  const { plan, release } = parse(
+    fs.readFileSync(`${directory}/npm-changesets.yml`, "utf8"),
+  ).jobs;
+  const step = [...plan.steps, ...release.steps].find((step) => step.id === id);
+  const output = path.join(cwd, `output-${id}`);
+  fs.writeFileSync(output, "");
+  const result = spawnSync("bash", ["-e", "-c", step.run], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, ...env, GITHUB_OUTPUT: output },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return {
+    stdout: result.stdout,
+    outputs: Object.fromEntries(
+      fs
+        .readFileSync(output, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => line.split("=")),
+    ),
+  };
+}
+
+test("npm changesets flow holds the publish while a changeset is pending", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "changesets-pending-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const changeset = '---\n"a": patch\n---\n\nA change.\n';
+  fs.mkdirSync(path.join(root, ".changeset/pre"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".changeset/README.md"), "# Changesets\n");
+  fs.writeFileSync(path.join(root, ".changeset/config.json"), "{}\n");
+  assert.equal(runChangesetsStep("pending", root).outputs.pending, "false");
+  // Changesets a prerelease has already used are not pending.
+  fs.writeFileSync(path.join(root, ".changeset/pre/used.md"), changeset);
+  assert.equal(runChangesetsStep("pending", root).outputs.pending, "false");
+  fs.writeFileSync(path.join(root, ".changeset/new-one.md"), changeset);
+  const held = runChangesetsStep("pending", root);
+  assert.equal(held.outputs.pending, "true");
+  assert.match(held.stdout, /::notice::1 pending changeset\(s\)/);
+});
+
+test("npm changesets flow never moves a dist-tag backwards", (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "changesets-fresh-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const globalRoot = spawnSync("npm", ["root", "--global"], {
+    encoding: "utf8",
+  }).stdout.trim();
+  // Stand-ins for the Changesets CLI and the registry.
+  const bin = path.join(root, "bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "npx"),
+    '#!/bin/sh\n[ "$1 $2 $3 $4" = "--no changeset publish-plan --output" ] || exit 64\nprintf %s "$PLAN" > "$5"\n',
+    { mode: 0o755 },
+  );
+  fs.writeFileSync(
+    path.join(bin, "npm"),
+    `#!/bin/sh
+case "$1" in
+  root) echo "${globalRoot}" ;;
+  view) printf %s "$REGISTRY"; exit "$STATUS" ;;
+  *) exit 64 ;;
+esac
+`,
+    { mode: 0o755 },
+  );
+  const run = (version, registry, { status = 0, kind = "publish" } = {}) =>
+    runChangesetsStep("freshness", root, {
+      PATH: `${bin}:${process.env.PATH}`,
+      RUNNER_TEMP: root,
+      PLAN: JSON.stringify({
+        version: 1,
+        plan: [[{ kind, name: "a", version, tag: "latest" }]],
+      }),
+      REGISTRY: JSON.stringify(registry),
+      STATUS: String(status),
+    });
+  const stale = (...args) => run(...args).outputs.stale;
+  assert.equal(stale("1.0.1", { latest: "1.0.0" }), "false");
+  assert.equal(stale("1.0.0", { latest: "1.0.1" }), "true");
+  // npm 12 answers with an array around the object.
+  assert.equal(stale("1.0.1", [{ latest: "1.0.0" }]), "false");
+  assert.equal(stale("1.0.0", [{ latest: "1.0.1" }]), "true");
+  // Prereleases order by semver, not as text.
+  assert.equal(stale("1.0.0-alpha.10", { latest: "1.0.0-alpha.9" }), "false");
+  assert.equal(stale("1.0.0", { latest: "1.0.0-alpha.9" }), "false");
+  assert.equal(stale("1.0.0-alpha.9", { latest: "1.0.0" }), "true");
+  // Only the tag this run would write counts.
+  assert.equal(stale("1.0.0", { next: "2.0.0-rc.1" }), "false");
+  // A package npm already has is only tagged in git, so nothing can move.
+  assert.equal(
+    stale("1.0.0", { latest: "1.0.1" }, { kind: "tag-only" }),
+    "false",
+  );
+  // The first publish of a package is a 404. Any other failure stops the run.
+  const missing = { error: { code: "E404" } };
+  assert.equal(stale("1.0.0", missing, { status: 1 }), "false");
+  const down = { error: { code: "E500" } };
+  assert.throws(() => run("1.0.0", down, { status: 1 }));
 });
 
 test("npm changesets post-publish check runs after any attempted publish", () => {
@@ -1888,6 +2003,7 @@ test("npm changesets guard rejects real credentials, allows the placeholder", (t
   const cases = [
     // [label, user npmrc, project npmrc, env overrides, expected status]
     ["no oidc", null, null, { ACTIONS_ID_TOKEN_REQUEST_URL: "" }, 1],
+    ["self-hosted", null, null, { RUNNER_ENVIRONMENT: "self-hosted" }, 1],
     ["env NODE_AUTH_TOKEN", null, null, { NODE_AUTH_TOKEN: "npm_x" }, 1],
     ["env NPM_TOKEN", null, null, { NPM_TOKEN: "npm_x" }, 1],
     ["no npmrc anywhere", null, null, {}, 0],
@@ -1968,6 +2084,7 @@ test("npm changesets guard rejects real credentials, allows the placeholder", (t
     const env = {
       ...process.env,
       ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc",
+      RUNNER_ENVIRONMENT: "github-hosted",
       NPM_CONFIG_USERCONFIG: path.join(cwd, "absent-user-npmrc"),
       ...extra,
     };

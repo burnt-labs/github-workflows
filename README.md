@@ -374,21 +374,34 @@ the jobs that hold deployment credentials. Dependabot advances the pins weekly
 and a test rejects any reference that is not a 40-character SHA.
 
 Workflows in this repository never run `git commit` or `git push`, and the
-tag-derived flows never write versions back to a repository. The one
-write-back exception is the Changesets flow's version pull request,
-maintained through the GitHub API — see the invariant in AGENTS.md.
+tag-derived flows never write versions back to a repository. No workflow here
+opens a pull request; the Changesets flow's version pull request is opened by a
+person or a bot. See the invariants in AGENTS.md.
 
 ## npm
 
 Repositories publishing multiple interdependent packages use
-`npm-changesets.yml`, which wraps Changesets — version pull request on merge,
-publish when it lands — in the same trusted-publishing posture as the rest of
-the family. The tag-derived flows below are for repositories publishing one
-package.
+`npm-changesets.yml`, which publishes a Changesets workspace in the same
+trusted-publishing posture as the rest of the family. The tag-derived flows
+below are for repositories publishing one package.
 
-Its inputs are `version-command` and `publish-command` (defaults
-`npm run version:packages` / `npm run publish:packages`), `pr-title`,
-`pr-commit`, `quality-policy-path`, and an optional `post-publish-command`. A
+The flow publishes and does nothing else. To release:
+
+1. From the head of the default branch, run the repository's
+   `changeset version` script and commit the result, signed. If another
+   changeset lands before the pull request merges, run it again.
+2. Open that commit as a pull request and merge it. The push publishes every
+   version npm doesn't have yet, then creates the tags and GitHub releases.
+
+A push that still has changesets pending publishes nothing and ends green. If a
+publish fails, re-run that run. It picks up where it stopped, and it works after
+the branch has moved on, unless a newer version has been published.
+
+Its inputs are `publish-command` (default `npm run publish:packages`),
+`quality-policy-path`, and an optional `post-publish-command`. The caller grants
+`contents: write` and `id-token: write`, and its repository needs access to the
+`github-linux` runner group, because npm accepts provenance only from
+GitHub-hosted runners. An organization owner grants that. A
 multi-package publish is not transactional, so a run that fails partway can
 leave some packages live and others missing; `post-publish-command` is a
 repository-root check of what actually reached the registry, run whenever the

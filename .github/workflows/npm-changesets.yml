@@ -10,23 +10,34 @@
 # reason both flows exist. One published package: use the tag flow. Two or
 # more interdependent ones: use this.
 #
-# Versioning is Changesets' own: merges accumulate changeset files, the flow
-# maintains a version pull request, and merging that pull request is the
-# release act — this same flow then publishes the new versions to npm. The
-# publish authenticates with GitHub OIDC trusted publishing; there is no
+# This flow publishes. It never versions and never opens a pull request.
+# Merges accumulate changeset files. Someone who can sign commits, a person
+# or a bot, runs the repository's `changeset version` script and opens the
+# result as an ordinary pull request. Merging that pull request is the release
+# act: the push it makes carries no pending changesets, so this flow publishes
+# the new versions to npm. Every other push finds pending changesets, or
+# nothing new to publish, and ends green.
+#
+# The flow used to open the version pull request itself. The organization does
+# not let Actions create pull requests, so every push that carried a changeset
+# failed. A pull request opened with the job token also starts no CI.
+#
+# The publish authenticates with GitHub OIDC trusted publishing; there is no
 # token anywhere, and a guard fails the run if one appears. Provenance is
 # requested only when the source repository is public, because the registry
 # refuses it from private repositories (E422) rather than degrading.
 #
 # What a caller provides:
-# - permissions: contents: write, pull-requests: write (the version pull
-#   request), id-token: write (trusted publishing)
+# - permissions: contents: write (release tags and GitHub releases),
+#   id-token: write (trusted publishing)
 # - the trusted publisher on npmjs.com for EVERY published package pointing
 #   at the CALLER's workflow file; OIDC identifies the top-level workflow,
 #   and npm allows one workflow per package, so all publishes must run from
 #   that one file
-# - version-command / publish-command when its scripts differ from the
-#   defaults; both run from the repository root
+# - access to the `github-linux` runner group, which an organization owner
+#   grants per repository; without it the publish job never gets a runner
+# - publish-command when its script differs from the default; it runs from
+#   the repository root
 # - optionally post-publish-command, a check of what actually reached the
 #   registry; see the recovery contract below
 #
@@ -35,12 +46,14 @@
 # own, though adding one is harmless.
 #
 # Recovery contract for a publish that fails partway: `changeset publish`
-# is resumable. It skips versions that already exist on the registry, so a
-# failed run's next attempt — a re-run, or simply the next push — publishes
-# only what is missing and then pushes the tags. The pre-publish Build exists
-# so that build-class failures never reach the sequential publish at all;
-# what a partial publish can still mean is a registry-side failure, and the
-# fix is always "run it again", never manual registry surgery.
+# is resumable. It skips versions that already exist on the registry, so
+# re-running the failed run publishes only what is missing and then pushes the
+# tags. That works after the branch has moved on, as long as no newer version
+# has been published. Do not wait for the next push to finish the job: if it carries a
+# changeset it publishes nothing. The pre-publish Build exists so that
+# build-class failures never reach the sequential publish at all; what a
+# partial publish can still mean is a registry-side failure, and the fix is
+# always "run it again", never manual registry surgery.
 #
 # What the contract does not give a caller is a statement of the registry's
 # state after a failed run: the publish step's red mark says something went
@@ -49,18 +62,16 @@
 # right after the publish step whenever that step published or failed —
 # a failure included, which a publish-command suffix cannot express, since
 # the shell stops at the first failing command — and its own exit status
-# fails the job, so its report is what the run ends on. It is skipped on
-# successful version-pull-request runs, on stale runs, and when left empty.
+# fails the job, so its report is what the run ends on. It is skipped when
+# nothing was published, and when left empty.
 #
 # Known, accepted exposure: changesets/action hands its environment —
-# GITHUB_TOKEN included — to the version and publish commands, which run
-# consumer code. That is inherent to the Changesets model (the changelog
-# writers need the token to read pull-request metadata) and identical to the
-# bespoke changesets workflows this replaces; the quality gates, the
-# lockfile, and npm 12's install-time script denial are the compensating
-# controls. The tag-derived flow does not carry the token into consumer
-# commands, which is one more reason single-package repositories belong
-# there.
+# GITHUB_TOKEN included — to the publish command, which runs consumer code.
+# That is identical to the bespoke changesets workflows this replaces; the
+# quality gates, the lockfile, and npm 12's install-time script denial are the
+# compensating controls. The tag-derived flow does not carry the token into
+# consumer commands, which is one more reason single-package repositories
+# belong there.
 #
 # The same acceptance covers OIDC: permissions are job-scoped, so consumer
 # install, build, and prepublishOnly code runs in the job that holds
@@ -82,11 +93,6 @@ on:
         required: false
         default: .github/quality-policy.jsonc
         type: string
-      version-command:
-        description: Command Changesets runs to apply pending changesets
-        required: false
-        default: npm run version:packages
-        type: string
       publish-command:
         description: Command Changesets runs to publish the packages
         required: false
@@ -99,16 +105,6 @@ on:
         required: false
         default: ""
         type: string
-      pr-title:
-        description: Title of the version pull request
-        required: false
-        default: "chore(release): version packages 🦋"
-        type: string
-      pr-commit:
-        description: Commit message of the version pull request
-        required: false
-        default: "chore: update versions"
-        type: string
 
 permissions:
   contents: read
@@ -119,22 +115,59 @@ jobs:
     with:
       quality-policy-path: ${{ inputs.quality-policy-path }}
 
-  release:
-    name: Version or publish
+  plan:
+    name: Look for pending changesets
     needs: quality
-    runs-on: ubicloud-standard-4
+    runs-on: ubicloud-standard-2
+    outputs:
+      pending: ${{ steps.pending.outputs.pending }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A pending changeset describes a change that is on the branch but in no
+      # released version. Publishing now would put that change on npm under a
+      # version whose changelog does not mention it, so the publish job is
+      # skipped and the change waits for the next version pull request.
+      # Changesets CLI v3 keeps the changesets a prerelease has already used in
+      # `.changeset/pre/`, which is why only the top level counts. The ignored
+      # names are the ones @changesets/read ignores.
+      - name: Look for pending changesets
+        id: pending
+        run: |
+          pending="$(find .changeset -maxdepth 1 -type f -name '*.md' \
+            ! -name '.*' ! -iname README.md ! -name AGENTS.md \
+            ! -name CLAUDE.md ! -name GEMINI.md)"
+          if [ -z "$pending" ]; then
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "pending=true" >> "$GITHUB_OUTPUT"
+            echo "$pending"
+            echo "::notice::$(wc -l <<< "$pending") pending changeset(s). Nothing is published until a version pull request is merged."
+          fi
+
+  release:
+    name: Publish
+    needs: [quality, plan]
+    if: needs.plan.outputs.pending == 'false'
+    # npm refuses provenance from a self-hosted runner, and Ubicloud counts as
+    # one (E422, "Unsupported GitHub Actions runner environment"). The
+    # organization has no standard GitHub-hosted runners, so `ubuntu-latest`
+    # would queue forever; this is its GitHub-hosted larger runner. A caller's
+    # repository must be allowed to use the runner group.
+    runs-on:
+      group: github-linux
+      labels: github-amd64
     concurrency:
       # Enforced here rather than trusted to the caller: two concurrent runs
-      # both force-update Changesets' changeset-release branch, and NOT
-      # cancel-in-progress because a run cancelled between publishing and
-      # tagging leaves versions on the registry with nothing behind them.
+      # would publish the same versions at once, and NOT cancel-in-progress
+      # because a run cancelled between publishing and tagging leaves versions
+      # on the registry with nothing behind them.
       group: npm-changesets-${{ github.repository }}
       cancel-in-progress: false
     permissions:
-      # The version pull request, and the tags and releases Changesets
-      # creates after publishing.
+      # The tags and releases Changesets creates after publishing.
       contents: write
-      pull-requests: write
       # npm trusted publishing (OIDC).
       id-token: write
     steps:
@@ -155,9 +188,7 @@ jobs:
           # Do not leave the job's token in `.git/config`. The install and
           # build run package code before anything publishes, so a persisted
           # credential is reachable by the dependency tree. The changesets
-          # step below pushes through the GitHub API with its github-token
-          # instead (`push-with-git-cli: false`), and API commits are signed
-          # by GitHub, which branch protection tends to want.
+          # step below pushes its tags through the GitHub API instead.
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -176,6 +207,10 @@ jobs:
       # handed npm anything.
       - name: Verify trusted-publishing credentials
         run: |
+          if [ "$RUNNER_ENVIRONMENT" != "github-hosted" ]; then
+            echo "::error::This job is on a $RUNNER_ENVIRONMENT runner. npm accepts provenance only from GitHub-hosted runners."
+            exit 1
+          fi
           if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
             echo "::error::No OIDC token available. The calling workflow must grant id-token: write."
             exit 1
@@ -230,51 +265,61 @@ jobs:
       - name: Build
         run: ${{ fromJSON(needs.quality.outputs.quality-policy).commands.build }}
       # The concurrency group serializes runs but does not order them: an
-      # older push whose quality job finished late can enter the group after
-      # a newer run and force-update the version pull request backwards,
-      # dropping the newer commit's changesets. A run that is no longer the
-      # branch head therefore stands down — the run for the newer commit
-      # covers everything this one would have done.
-      - name: Verify this run is still the branch head
+      # older push whose quality job finished late can enter the group after a
+      # newer release, and publishing its older versions would move the npm
+      # dist-tags backwards. So a run stands down when npm already has a newer
+      # version under a tag it would write. Whether the branch has moved on is
+      # not the test: the newer commit may carry a changeset, in which case its
+      # own run publishes nothing and this release would be lost.
+      - name: Check that npm has nothing newer
         id: freshness
-        # The ref name reaches the script through the environment, never
-        # interpolated into its source: a branch name is caller-controlled
-        # text, and expanding it inline would let shell syntax in the name
-        # execute.
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REF_NAME: ${{ github.ref_name }}
-          RUN_SHA: ${{ github.sha }}
         run: |
-          head="$(gh api "repos/${{ github.repository }}/git/ref/heads/$REF_NAME" --jq .object.sha)"
-          if [ "$head" = "$RUN_SHA" ]; then
-            echo "stale=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "stale=true" >> "$GITHUB_OUTPUT"
-            echo "::notice::$REF_NAME has moved to $head; standing down in favor of that commit's run."
-          fi
-      - name: Create release pull request or publish to npm
+          # Changesets' own list of what it is about to publish, with the
+          # dist-tag for each package.
+          npx --no changeset publish-plan --output "$RUNNER_TEMP/publish-plan.json"
+          SEMVER="$(npm root --global)/npm/node_modules/semver" node <<'NODE'
+          const { execFileSync } = require("node:child_process");
+          const fs = require("node:fs");
+          const semver = require(process.env.SEMVER);
+          const { plan } = JSON.parse(
+            fs.readFileSync(`${process.env.RUNNER_TEMP}/publish-plan.json`, "utf8"),
+          );
+          // A package that was never published is a 404, which is fine; any
+          // other failure to read the registry stops the run.
+          const distTags = (name) => {
+            try {
+              const args = ["view", name, "dist-tags", "--json", "--prefer-online"];
+              const view = JSON.parse(execFileSync("npm", args, { encoding: "utf8" }));
+              // npm 12 wraps the object in an array; npm 11 does not.
+              return [].concat(view)[0] ?? {};
+            } catch (error) {
+              if (/"E404"/.test(error.stdout)) return {};
+              throw error;
+            }
+          };
+          let stale = false;
+          for (const { kind, name, version, tag } of plan.flat()) {
+            if (kind !== "publish") continue;
+            const current = distTags(name)[tag];
+            if (!current || !semver.gt(current, version)) continue;
+            stale = true;
+            console.log(
+              `::warning::npm already has ${name}@${current} as ${tag}, newer than ${version}. This run publishes nothing.`,
+            );
+          }
+          fs.appendFileSync(process.env.GITHUB_OUTPUT, `stale=${stale}\n`);
+          NODE
+      # The publish subaction, not the root action: the root action switches to
+      # opening a version pull request when it finds a changeset, and this one
+      # cannot. It creates tags and releases through the GitHub API with the
+      # job token, which is its default.
+      - name: Publish to npm
         id: changesets
         if: steps.freshness.outputs.stale == 'false'
-        uses: changesets/action@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
-        # v2 input names: v2 throws on the v1 names (title, commit, version,
-        # publish) and on commitMode, before doing anything.
+        uses: changesets/action/publish@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
-          pr-title: ${{ inputs.pr-title }}
-          commit-message: ${{ inputs.pr-commit }}
-          version-script: ${{ inputs.version-command }}
-          publish-script: ${{ inputs.publish-command }}
-          # Commit and tag over the API rather than the git CLI, which has no
-          # credentials now that checkout does not persist them. This is v2's
-          # default; it is spelled out because the AGENTS.md write-back
-          # invariant rests on it.
-          push-with-git-cli: false
+          script: ${{ inputs.publish-command }}
         env:
-          # v2 hands the github-token input (default: the job token) to the
-          # version and publish commands itself, and throws when this
-          # variable is set to anything else. Both are the job token here;
-          # a custom token must replace this line, not sit beside it.
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # The registry refuses provenance from private source repositories
           # (E422) rather than publishing without the attestation, so the
           # flag follows visibility: a private repository publishes through
@@ -285,12 +330,10 @@ jobs:
       # fails partway leaves some packages live and others missing, and the
       # failure alone does not say which. always() is what lets the check run
       # after a failed publish; the outcome test confines it to runs that
-      # actually attempted one — a skipped publish (stale run, or an earlier
-      # step failing) has outcome `skipped` and published unset, so it never
-      # matches. The action reports no mode on failure, so a failed
-      # version-pull-request run triggers the check too: it must hold against
-      # a registry this run never touched. It runs from the repository root
-      # like the version and publish commands, but without GITHUB_TOKEN.
+      # actually attempted one — a skipped publish (a newer version, or an
+      # earlier step failing) has outcome `skipped` and published unset, so it
+      # never matches. It runs from the repository root
+      # like the publish command, but without GITHUB_TOKEN.
       - name: Verify the published packages
         if: >-
           always() && inputs.post-publish-command != '' &&
