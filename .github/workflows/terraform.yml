@@ -1,13 +1,15 @@
 name: Burnt Terraform
 
 # One entry flow for Terragrunt stacks, with two operations:
-#   plan   on a pull request: plan one policy-declared stack against its real
-#          state with a read-only AWS role, and show the plan and its
-#          fingerprint in the job summary.
-#   apply  on a manual run from the default branch, started by a person the
-#          policy names: plan again, stop unless the fingerprint is the one that
-#          was reviewed, and apply that plan file.
-# The policy names the AWS roles, and the flow declares no secrets
+#   plan   on a pull request: once an approver has approved the exact commit, plan
+#          one policy-declared stack against its real state with a read-only AWS
+#          role, and show its changes and a fingerprint in the job summary.
+#   apply  on a manual run from the default branch, started by an approver: plan
+#          again, stop unless the fingerprint is the one that was reviewed, and
+#          apply that plan file.
+# Every job asks GitHub for the approval before it checks out the commit, and
+# again before it takes AWS credentials, on every attempt. The policy names the
+# AWS roles and the approvers, and the flow declares no secrets
 
 on:
   workflow_call:
@@ -34,6 +36,24 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
+
+env:
+  TERRAFORM_OPERATION: ${{ inputs.operation }}
+  TERRAFORM_STACK: ${{ inputs.stack }}
+  TERRAFORM_POLICY_PATH: ${{ inputs.terraform-policy-path }}
+  REVIEWED_PLAN: ${{ inputs.reviewed-plan }}
+  DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+  SOURCE_EVENT: ${{ github.event_name }}
+  SOURCE_REF: ${{ github.ref }}
+  SOURCE_ACTOR: ${{ github.actor }}
+  SOURCE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+  SOURCE_REPOSITORY: ${{ github.repository }}
+  SOURCE_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+  SOURCE_PULL_REQUEST: ${{ github.event.pull_request.number }}
+  # The commit that is approved, checked out and run: a pull request's own head,
+  # not GitHub's merge of it.
+  SOURCE_COMMIT: ${{ github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   policy:
@@ -49,35 +69,27 @@ jobs:
       terraform-version: ${{ steps.policy.outputs.terraform-version }}
       terragrunt-version: ${{ steps.policy.outputs.terragrunt-version }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Reserve central tools directory
-        run: test ! -e .burnt-workflows && test ! -L .burnt-workflows
       - name: Checkout central Terraform tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: burnt-labs/github-workflows
-          ref: e07a6b052bd0c9956956de852fdd7e0e4fd36a96 # unreleased
-          path: .burnt-workflows
+          ref: b77ebbe25cbf9f96717b4f38f80d3e7541623ebf # unreleased
+          path: tools
           persist-credentials: false
-      - name: Validate source, approver and policy
-        id: policy
+      - name: Require an approver's review of this commit
         env:
-          TERRAFORM_OPERATION: ${{ inputs.operation }}
-          TERRAFORM_STACK: ${{ inputs.stack }}
-          TERRAFORM_POLICY_PATH: ${{ inputs.terraform-policy-path }}
-          REVIEWED_PLAN: ${{ inputs.reviewed-plan }}
-          SOURCE_EVENT: ${{ github.event_name }}
-          SOURCE_REF: ${{ github.ref }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          SOURCE_ACTOR: ${{ github.actor }}
-          SOURCE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
-          SOURCE_REPOSITORY: ${{ github.repository }}
-          SOURCE_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-        run: node .burnt-workflows/scripts/terraform.bundle.mjs policy
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tools/scripts/terraform.bundle.mjs approval
+      - name: Checkout the approved commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          path: source
+          persist-credentials: false
+      - name: Validate the policy
+        id: policy
+        working-directory: source
+        run: node ../tools/scripts/terraform.bundle.mjs policy
 
   plan:
     name: Plan ${{ inputs.stack }}
@@ -87,30 +99,31 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+      pull-requests: read
       id-token: write # the stack's read-only AWS role, through GitHub OIDC
     env:
-      TERRAFORM_OPERATION: plan
-      TERRAFORM_STACK: ${{ inputs.stack }}
-      SOURCE_SHA: ${{ github.sha }} # the merge commit that the checkout uses
-      SOURCE_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       TF_IN_AUTOMATION: "true"
       # Terragrunt's bucket checks need rights that the roles do not have.
       TG_DISABLE_BUCKET_UPDATE: "true"
       TG_TF_FORWARD_STDOUT: "true"
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Reserve central tools directory
-        run: test ! -e .burnt-workflows && test ! -L .burnt-workflows
       - name: Checkout central Terraform tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: burnt-labs/github-workflows
-          ref: e07a6b052bd0c9956956de852fdd7e0e4fd36a96 # unreleased
-          path: .burnt-workflows
+          ref: b77ebbe25cbf9f96717b4f38f80d3e7541623ebf # unreleased
+          path: tools
+          persist-credentials: false
+      # A re-run of this job alone reuses the first result of the policy job.
+      - name: Require an approver's review of this commit
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tools/scripts/terraform.bundle.mjs approval
+      - name: Checkout the approved commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          path: source
           persist-credentials: false
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
@@ -130,6 +143,10 @@ jobs:
           mkdir -p bin
           install -m 0755 terragrunt_linux_amd64 bin/terragrunt
           echo "$PWD/bin" >> "$GITHUB_PATH"
+      - name: Require the approval again before credentials
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tools/scripts/terraform.bundle.mjs approval
       # The environment serves the state backend, the named profile a provider
       # block that asks for one.
       - name: Assume the read-only plan role
@@ -141,17 +158,21 @@ jobs:
           output-env-credentials: true
       # No lock: the role cannot write the lock table.
       - name: Plan
-        working-directory: ${{ needs.policy.outputs.working-directory }}
+        working-directory: source/${{ needs.policy.outputs.working-directory }}
         run: |
           set -euo pipefail
-          terragrunt plan -input=false -lock=false -no-color -out="$RUNNER_TEMP/tfplan"
-          terragrunt show -no-color "$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/plan.txt"
-          terragrunt show -json "$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/plan.json"
-      - name: Summarize and refuse destroy or replace
+          log="$RUNNER_TEMP/terraform.log"
+          if ! {
+            terragrunt plan -input=false -lock=false -no-color -out="$RUNNER_TEMP/tfplan" &&
+              terragrunt show -json "$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/plan.json"
+          } > "$log" 2>&1; then
+            TERRAFORM_LOG="$log" node "$GITHUB_WORKSPACE/tools/scripts/terraform.bundle.mjs" failure
+          fi
+      - name: Summarize the declared resources and refuse destroy or replace
+        working-directory: source
         env:
           PLAN_JSON: ${{ runner.temp }}/plan.json
-          PLAN_TEXT: ${{ runner.temp }}/plan.txt
-        run: node .burnt-workflows/scripts/terraform.bundle.mjs review
+        run: node ../tools/scripts/terraform.bundle.mjs review
 
   apply:
     name: Apply ${{ inputs.stack }}
@@ -168,47 +189,32 @@ jobs:
       cancel-in-progress: false
     permissions:
       contents: read
+      pull-requests: read
       id-token: write # the stack's apply role, through GitHub OIDC
     env:
-      TERRAFORM_OPERATION: apply
-      TERRAFORM_STACK: ${{ inputs.stack }}
-      REVIEWED_PLAN: ${{ inputs.reviewed-plan }}
-      SOURCE_SHA: ${{ github.sha }}
       TF_IN_AUTOMATION: "true"
       # Terragrunt's bucket checks need rights that the roles do not have.
       TG_DISABLE_BUCKET_UPDATE: "true"
       TG_TF_FORWARD_STDOUT: "true"
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-      - name: Reserve central tools directory
-        run: test ! -e .burnt-workflows && test ! -L .burnt-workflows
       - name: Checkout central Terraform tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: burnt-labs/github-workflows
-          ref: e07a6b052bd0c9956956de852fdd7e0e4fd36a96 # unreleased
-          path: .burnt-workflows
+          ref: b77ebbe25cbf9f96717b4f38f80d3e7541623ebf # unreleased
+          path: tools
           persist-credentials: false
-      # A re-run of this job alone reuses the first result of the policy job, so
-      # check who started this attempt here too.
-      - name: Validate source, approver and policy again
+      # A re-run of this job alone reuses the first result of the policy job.
+      - name: Require an approver's review of this commit
         env:
-          TERRAFORM_OPERATION: ${{ inputs.operation }}
-          TERRAFORM_STACK: ${{ inputs.stack }}
-          TERRAFORM_POLICY_PATH: ${{ inputs.terraform-policy-path }}
-          REVIEWED_PLAN: ${{ inputs.reviewed-plan }}
-          SOURCE_EVENT: ${{ github.event_name }}
-          SOURCE_REF: ${{ github.ref }}
-          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-          SOURCE_ACTOR: ${{ github.actor }}
-          SOURCE_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
-          SOURCE_REPOSITORY: ${{ github.repository }}
-          SOURCE_HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
-        run: node .burnt-workflows/scripts/terraform.bundle.mjs policy
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tools/scripts/terraform.bundle.mjs approval
+      - name: Checkout the approved commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ env.SOURCE_COMMIT }}
+          path: source
+          persist-credentials: false
       - name: Setup Terraform
         uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
@@ -227,6 +233,10 @@ jobs:
           mkdir -p bin
           install -m 0755 terragrunt_linux_amd64 bin/terragrunt
           echo "$PWD/bin" >> "$GITHUB_PATH"
+      - name: Require the approval again before credentials
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node tools/scripts/terraform.bundle.mjs approval
       # The environment serves the state backend, the named profile a provider
       # block that asks for one.
       - name: Assume the apply role
@@ -236,22 +246,41 @@ jobs:
           aws-region: ${{ needs.policy.outputs.aws-region }}
           aws-profile: ${{ needs.policy.outputs.aws-profile }}
           output-env-credentials: true
+      # Takes the state lock.
       - name: Plan
-        working-directory: ${{ needs.policy.outputs.working-directory }}
+        working-directory: source/${{ needs.policy.outputs.working-directory }}
         run: |
           set -euo pipefail
-          terragrunt plan -input=false -no-color -out="$RUNNER_TEMP/tfplan"
-          terragrunt show -no-color "$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/plan.txt"
-          terragrunt show -json "$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/plan.json"
+          log="$RUNNER_TEMP/terraform.log"
+          if ! {
+            terragrunt plan -input=false -no-color -out="$RUNNER_TEMP/tfplan" &&
+              terragrunt show -json "$RUNNER_TEMP/tfplan" > "$RUNNER_TEMP/plan.json"
+          } > "$log" 2>&1; then
+            TERRAFORM_LOG="$log" node "$GITHUB_WORKSPACE/tools/scripts/terraform.bundle.mjs" failure
+          fi
       - name: Refuse anything but the reviewed plan
+        working-directory: source
         env:
           PLAN_JSON: ${{ runner.temp }}/plan.json
-          PLAN_TEXT: ${{ runner.temp }}/plan.txt
-        run: node .burnt-workflows/scripts/terraform.bundle.mjs review
+        run: node ../tools/scripts/terraform.bundle.mjs review
       # Applies the file that was just compared, never a new plan.
       - name: Apply the reviewed plan
-        working-directory: ${{ needs.policy.outputs.working-directory }}
-        run: terragrunt apply -input=false -no-color "$RUNNER_TEMP/tfplan"
+        working-directory: source/${{ needs.policy.outputs.working-directory }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/terraform.log"
+          if ! {
+            terragrunt apply -input=false -no-color "$RUNNER_TEMP/tfplan"
+          } > "$log" 2>&1; then
+            TERRAFORM_LOG="$log" node "$GITHUB_WORKSPACE/tools/scripts/terraform.bundle.mjs" failure
+          fi
       - name: Require an empty plan after the apply
-        working-directory: ${{ needs.policy.outputs.working-directory }}
-        run: terragrunt plan -input=false -lock=false -no-color -detailed-exitcode
+        working-directory: source/${{ needs.policy.outputs.working-directory }}
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/terraform.log"
+          if ! {
+            terragrunt plan -input=false -lock=false -no-color -detailed-exitcode
+          } > "$log" 2>&1; then
+            TERRAFORM_LOG="$log" node "$GITHUB_WORKSPACE/tools/scripts/terraform.bundle.mjs" failure
+          fi

@@ -1070,9 +1070,11 @@ var ParseErrorCode;
 
 // scripts/terraform.mjs
 var defaultPolicyPath = ".github/terraform-policy.jsonc";
-var maxPlanText = 900 * 1024;
+var commitPattern = /^[0-9a-f]{40}$/;
 var roleArn = /^arn:aws:iam::[0-9]{12}:role\/[A-Za-z0-9+=,.@_/-]+$/;
 var fingerprintPattern = /^[0-9a-f]{64}$/;
+var loginPattern = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+var addressPattern = /^[A-Za-z0-9_.[\]"/-]{1,256}$/;
 function check(condition, message) {
   if (!condition) throw new Error(`Terraform ${message}`);
 }
@@ -1099,6 +1101,13 @@ function relative(value, label) {
     `${label} must be repository-relative`,
   );
 }
+function validateApprovers(approvers, label) {
+  check(
+    Array.isArray(approvers) && approvers.length > 0,
+    `${label} approvers must name at least one GitHub login`,
+  );
+  for (const login of approvers) text(login, loginPattern, `${label} approver`);
+}
 function validateApply(apply, planRoleArn, label) {
   object(apply, ["awsRoleArn", "githubEnvironment", "approvers"], label);
   text(apply.awsRoleArn, roleArn, `${label} awsRoleArn`);
@@ -1111,12 +1120,7 @@ function validateApply(apply, planRoleArn, label) {
     /^(?!preview(?:-|$))[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/,
     `${label} githubEnvironment`,
   );
-  check(
-    Array.isArray(apply.approvers) && apply.approvers.length > 0,
-    `${label} approvers must name at least one GitHub login`,
-  );
-  for (const login of apply.approvers)
-    text(login, /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/, `${label} approver`);
+  validateApprovers(apply.approvers, label);
 }
 function validateTerraformPolicy(policy) {
   object(policy, ["schemaVersion", "stacks"], "policy");
@@ -1137,6 +1141,7 @@ function validateTerraformPolicy(policy) {
         "awsRegion",
         "awsPlanRoleArn",
         "awsProfile",
+        "resources",
         "apply",
       ],
       `stack ${name}`,
@@ -1154,21 +1159,37 @@ function validateTerraformPolicy(policy) {
         /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/,
         `stack ${name} awsProfile`,
       );
-    if (stack.apply !== void 0)
-      validateApply(stack.apply, stack.awsPlanRoleArn, `stack ${name} apply`);
+    check(
+      Array.isArray(stack.resources) && stack.resources.length > 0,
+      `stack ${name} resources must list at least one address`,
+    );
+    for (const address of stack.resources)
+      text(address, addressPattern, `stack ${name} resource address`);
+    validateApply(stack.apply, stack.awsPlanRoleArn, `stack ${name} apply`);
   }
   return policy;
 }
+function parsePolicy(source) {
+  const errors = [];
+  const tree = parseTree2(source, errors, { allowTrailingComma: true });
+  check(tree && errors.length === 0, "policy is not valid JSONC");
+  return getNodeValue2(tree);
+}
 function loadTerraformPolicy(root, policyPath = defaultPolicyPath) {
   relative(policyPath, "policy path");
-  const errors = [];
-  const tree = parseTree2(
-    fs.readFileSync(path.join(root, policyPath), "utf8"),
-    errors,
-    { allowTrailingComma: true },
+  return validateTerraformPolicy(
+    parsePolicy(fs.readFileSync(path.join(root, policyPath), "utf8")),
   );
-  check(tree && errors.length === 0, "policy is not valid JSONC");
-  return validateTerraformPolicy(getNodeValue2(tree));
+}
+function approversOf(source, name) {
+  const stacks = parsePolicy(source)?.stacks;
+  check(
+    stacks && typeof name === "string" && Object.hasOwn(stacks, name),
+    "stack is not in the default branch's policy",
+  );
+  const approvers = stacks[name]?.apply?.approvers;
+  validateApprovers(approvers, `stack ${name}`);
+  return approvers;
 }
 function assertPlanContext({ event, repository, headRepository }) {
   check(event === "pull_request", "plan runs only on pull_request");
@@ -1178,14 +1199,9 @@ function assertPlanContext({ event, repository, headRepository }) {
   );
 }
 function assertApplyContext(
-  policy,
-  name,
+  approvers,
   { event, ref, defaultBranch, actors, reviewed },
 ) {
-  const apply = Object.hasOwn(policy.stacks, name)
-    ? policy.stacks[name].apply
-    : void 0;
-  check(apply, `stack ${name} declares no apply`);
   check(event === "workflow_dispatch", "apply runs only on workflow_dispatch");
   check(
     defaultBranch && ref === `refs/heads/${defaultBranch}`,
@@ -1193,13 +1209,104 @@ function assertApplyContext(
   );
   for (const actor of actors)
     check(
-      apply.approvers.includes(actor),
+      approvers.includes(actor),
       `apply was started by ${actor || "nobody"}, who is not an approver`,
     );
   check(
     fingerprintPattern.test(reviewed ?? ""),
     "apply needs the fingerprint of the reviewed plan",
   );
+}
+function assertApproved(reviews, { approvers, author, head }) {
+  const latest = /* @__PURE__ */ new Map();
+  for (const { user, state, commit_id: commit } of reviews)
+    if (
+      user?.type === "User" &&
+      user.login !== author &&
+      approvers.includes(user.login) &&
+      state !== "COMMENTED" &&
+      state !== "PENDING"
+    )
+      latest.set(user.login, { state, commit });
+  const verdicts = [...latest.values()];
+  check(
+    verdicts.every(({ state }) => state !== "CHANGES_REQUESTED"),
+    "review: an approver requested changes",
+  );
+  check(
+    verdicts.some(
+      ({ state, commit }) => state === "APPROVED" && commit === head,
+    ),
+    `review: waiting for ${approvers.join(" or ")} to approve commit ${head}. After the approval, re-run this job`,
+  );
+}
+async function assertHumanReview(context, get) {
+  const { operation, stack, policyPath, repository, defaultBranch, commit } =
+    context;
+  check(repository && defaultBranch, "review needs the repository");
+  check(commitPattern.test(commit ?? ""), "review needs a full commit SHA");
+  relative(policyPath, "policy path");
+  const approvers = approversOf(
+    await get(
+      `contents/${policyPath}?ref=${encodeURIComponent(defaultBranch)}`,
+      "raw",
+    ),
+    stack,
+  );
+  let pull;
+  if (operation === "plan") {
+    assertPlanContext(context);
+    check(/^[1-9][0-9]*$/.test(context.number ?? ""), "plan has no number");
+    pull = await get(`pulls/${context.number}`);
+    check(pull.state === "open", "review: the pull request is not open");
+    check(
+      pull.head?.repo?.full_name === repository,
+      "plan runs only for branches of the same repository",
+    );
+    check(
+      pull.head.sha === commit,
+      "review: the pull request has a newer commit than this run",
+    );
+  } else {
+    assertApplyContext(approvers, context);
+    const tip = await get(`git/ref/heads/${encodeURIComponent(defaultBranch)}`);
+    check(
+      tip.object?.sha === commit,
+      "review: the default branch has moved since this run started",
+    );
+    const merged = (await get(`commits/${commit}/pulls`)).filter(
+      (item) => item.merged_at && item.merge_commit_sha === commit,
+    );
+    check(
+      merged.length === 1,
+      "review: the newest commit is not the merge of one pull request",
+    );
+    pull = merged[0];
+    const [result, approved] = await Promise.all(
+      [commit, pull.head.sha].map((sha) => get(`git/commits/${sha}`)),
+    );
+    check(
+      result.tree?.sha && result.tree.sha === approved.tree?.sha,
+      "review: the merged files differ from the approved revision. Update the pull request before it merges",
+    );
+  }
+  check(
+    pull.base?.ref === defaultBranch,
+    "review: the pull request does not target the default branch",
+  );
+  const reviews = [];
+  for (let page = 1; ; page += 1) {
+    const batch = await get(
+      `pulls/${pull.number}/reviews?per_page=100&page=${page}`,
+    );
+    reviews.push(...batch);
+    if (batch.length < 100) break;
+  }
+  assertApproved(reviews, {
+    approvers,
+    author: pull.user?.login,
+    head: pull.head.sha,
+  });
 }
 function version(root, file) {
   const value = fs.readFileSync(path.join(root, file), "utf8").trim();
@@ -1281,33 +1388,95 @@ function assertReviewed(plan, reviewed) {
     "plan is not the reviewed plan: review the new plan and start again",
   );
 }
-function renderSummary(name, source, counts, planText) {
-  const bytes = Buffer.from(planText);
-  const shown =
-    bytes.length > maxPlanText
-      ? `${bytes.subarray(0, maxPlanText).toString("utf8")}
-(cut: the full plan is in the job log)`
-      : planText.trimEnd();
-  const longest = Math.max(
-    2,
-    ...[...shown.matchAll(/`+/g)].map(([run]) => run.length),
+function assertDeclared(plan, resources) {
+  const other = (plan.resource_changes ?? []).filter(
+    ({ address, deposed }) => deposed || !resources.includes(address),
   );
-  const fence = "`".repeat(longest + 1);
-  const from = source.head
-    ? `\`${source.commit}\`, the merge of pull request head \`${source.head}\` into its base branch`
-    : `\`${source.commit}\``;
+  check(
+    other.length === 0,
+    `plan covers ${other.length} resource(s) that the policy does not list`,
+  );
+}
+var actionNames = {
+  "no-op": "no change",
+  create: "create",
+  update: "change",
+  read: "read",
+  forget: "remove from state",
+};
+var plain = (value) =>
+  value === null || ["boolean", "number"].includes(typeof value);
+var hasUnknown = (value) =>
+  value === true ||
+  (value !== null &&
+    typeof value === "object" &&
+    Object.values(value).some(hasUnknown));
+function changedAttributes(change) {
+  const { before, after, after_unknown: unknown } = change;
+  const keys = new Set(
+    [before, after, unknown].flatMap((value) => Object.keys(value ?? {})),
+  );
+  return [...keys].sort().flatMap((key) => {
+    const was = before?.[key] ?? null;
+    const will = after?.[key] ?? null;
+    const pending = hasUnknown(unknown?.[key]);
+    if (
+      !pending &&
+      JSON.stringify(sorted(was)) === JSON.stringify(sorted(will))
+    )
+      return [];
+    const known = /^[a-z][a-z0-9_]{0,63}$/.test(key);
+    const name = known ? key : "other";
+    const hidden =
+      !known ||
+      pending ||
+      change.before_sensitive === true ||
+      change.after_sensitive === true ||
+      change.before_sensitive?.[key] ||
+      change.after_sensitive?.[key] ||
+      !plain(was) ||
+      !plain(will);
+    return [hidden ? `\`${name}\`` : `\`${name}\` (${was} to ${will})`];
+  });
+}
+function renderSummary(name, source, plan, resources) {
+  const counts = countChanges(plan);
+  const outputs = Object.values(plan.output_changes ?? {}).filter(
+    ({ actions }) => actions?.join() !== "no-op",
+  ).length;
+  const lines = resources.map((address) => {
+    const found = (plan.resource_changes ?? []).find(
+      (item) => item.address === address,
+    );
+    if (!found) return `| \`${address}\` | not in the plan | |`;
+    const actions = found.change.actions.join("/");
+    const action = Object.hasOwn(actionNames, actions)
+      ? actionNames[actions]
+      : "destroy or replace";
+    return `| \`${address}\` | ${action} | ${changedAttributes(found.change).join(", ")} |`;
+  });
   return [
     `### Terraform plan: ${name}`,
     "",
-    `${counts.import} to import, ${counts.add} to add, ${counts.change} to change, ${counts.destroy} to destroy or replace. Planned from ${from}.`,
+    `${counts.import} to import, ${counts.add} to add, ${counts.change} to change, ${counts.destroy} to destroy or replace, ${outputs} output(s) to change. Planned from \`${source.commit}\`.`,
     "",
     `Plan fingerprint: \`${source.fingerprint}\``,
     "",
-    fence,
-    shown,
-    fence,
+    "| Resource | Action | Changed attributes |",
+    "| --- | --- | --- |",
+    ...lines,
+    "",
+    "Only booleans, numbers and nulls are shown. Read the other values in the approved commit.",
     "",
   ].join("\n");
+}
+function errorHeadings(log) {
+  const headings = log
+    .replace(/\u001b\[[0-9;]*m/g, "")
+    .split("\n")
+    .flatMap((line) => line.match(/\bError: .*/)?.[0] ?? [])
+    .map((line) => line.replace(/[^ -~]/g, "").slice(0, 300));
+  return [...new Set(headings)].slice(0, 10);
 }
 
 // scripts/terraform-cli.mjs
@@ -1315,34 +1484,59 @@ var required = (name) => {
   if (!process.env[name]) throw new Error(`Terraform ${name} is required`);
   return process.env[name];
 };
+async function github(resource, format2) {
+  const response = await fetch(
+    `${required("GITHUB_API_URL")}/repos/${required("SOURCE_REPOSITORY")}/${resource}`,
+    {
+      headers: {
+        accept: `application/vnd.github${format2 ? `.${format2}` : ""}+json`,
+        authorization: `Bearer ${required("GITHUB_TOKEN")}`,
+        "x-github-api-version": "2022-11-28",
+      },
+      signal: AbortSignal.timeout(3e4),
+    },
+  );
+  if (!response.ok)
+    throw new Error(
+      `Terraform review: GitHub answered ${response.status} for ${resource}`,
+    );
+  return format2 ? response.text() : response.json();
+}
 try {
   const command = process.argv[2];
-  if (process.argv.length !== 3 || !["policy", "review"].includes(command))
-    throw new Error("Terraform command must be policy or review");
+  if (
+    process.argv.length !== 3 ||
+    !["approval", "policy", "review", "failure"].includes(command)
+  )
+    throw new Error(
+      "Terraform command must be approval, policy, review or failure",
+    );
   const stack = required("TERRAFORM_STACK");
   const operation = required("TERRAFORM_OPERATION");
   if (!["plan", "apply"].includes(operation))
     throw new Error("Terraform operation must be plan or apply");
-  if (command === "policy") {
-    const root = process.cwd();
-    const policy = loadTerraformPolicy(
-      root,
-      process.env.TERRAFORM_POLICY_PATH || void 0,
-    );
-    if (operation === "plan")
-      assertPlanContext({
-        event: process.env.SOURCE_EVENT,
-        repository: process.env.SOURCE_REPOSITORY,
-        headRepository: process.env.SOURCE_HEAD_REPOSITORY,
-      });
-    else
-      assertApplyContext(policy, stack, {
+  const root = process.cwd();
+  const policyPath = process.env.TERRAFORM_POLICY_PATH || void 0;
+  if (command === "approval") {
+    await assertHumanReview(
+      {
+        operation,
+        stack,
+        policyPath: required("TERRAFORM_POLICY_PATH"),
         event: process.env.SOURCE_EVENT,
         ref: process.env.SOURCE_REF,
+        repository: process.env.SOURCE_REPOSITORY,
+        headRepository: process.env.SOURCE_HEAD_REPOSITORY,
         defaultBranch: process.env.DEFAULT_BRANCH,
+        number: process.env.SOURCE_PULL_REQUEST,
+        commit: process.env.SOURCE_COMMIT,
         actors: [process.env.SOURCE_ACTOR, process.env.SOURCE_TRIGGERING_ACTOR],
         reviewed: process.env.REVIEWED_PLAN,
-      });
+      },
+      github,
+    );
+  } else if (command === "policy") {
+    const policy = loadTerraformPolicy(root, policyPath);
     fs2.appendFileSync(
       required("GITHUB_OUTPUT"),
       Object.entries(planFor(root, policy, stack, operation))
@@ -1352,27 +1546,33 @@ try {
         )
         .join(""),
     );
-  } else {
+  } else if (command === "review") {
     const plan = JSON.parse(fs2.readFileSync(required("PLAN_JSON"), "utf8"));
-    const counts = countChanges(plan);
+    const policy = loadTerraformPolicy(root, policyPath);
+    planFor(root, policy, stack, operation);
+    const { resources } = policy.stacks[stack];
+    assertDeclared(plan, resources);
+    const { destroy } = countChanges(plan);
     fs2.appendFileSync(
       required("GITHUB_STEP_SUMMARY"),
       renderSummary(
         stack,
         {
-          commit: required("SOURCE_SHA"),
-          head: process.env.SOURCE_HEAD_SHA,
+          commit: required("SOURCE_COMMIT"),
           fingerprint: fingerprint(plan),
         },
-        counts,
-        fs2.readFileSync(required("PLAN_TEXT"), "utf8"),
+        plan,
+        resources,
       ),
     );
-    if (counts.destroy > 0)
+    if (destroy > 0)
       throw new Error(
-        `Terraform plan destroys or replaces ${counts.destroy} resource(s)`,
+        `Terraform plan destroys or replaces ${destroy} resource(s)`,
       );
     if (operation === "apply") assertReviewed(plan, process.env.REVIEWED_PLAN);
+  } else {
+    const log = fs2.readFileSync(required("TERRAFORM_LOG"), "utf8");
+    throw new Error(["Terraform failed", ...errorHeadings(log)].join("\n  "));
   }
 } catch (error) {
   process.stderr.write(`${error.message}

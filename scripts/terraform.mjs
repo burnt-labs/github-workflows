@@ -9,11 +9,14 @@ import path from "node:path";
 import { getNodeValue, parseTree } from "jsonc-parser";
 
 export const defaultPolicyPath = ".github/terraform-policy.jsonc";
-// GitHub drops a job summary over 1 MiB.
-export const maxPlanText = 900 * 1024;
 
+const commitPattern = /^[0-9a-f]{40}$/;
 const roleArn = /^arn:aws:iam::[0-9]{12}:role\/[A-Za-z0-9+=,.@_/-]+$/;
 const fingerprintPattern = /^[0-9a-f]{64}$/;
+// An App login ends in [bot], which this pattern refuses.
+const loginPattern = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/;
+// A Terraform resource address. No character here can end a code span.
+const addressPattern = /^[A-Za-z0-9_.[\]"/-]{1,256}$/;
 
 function check(condition, message) {
   if (!condition) throw new Error(`Terraform ${message}`);
@@ -45,6 +48,14 @@ function relative(value, label) {
   );
 }
 
+function validateApprovers(approvers, label) {
+  check(
+    Array.isArray(approvers) && approvers.length > 0,
+    `${label} approvers must name at least one GitHub login`,
+  );
+  for (const login of approvers) text(login, loginPattern, `${label} approver`);
+}
+
 function validateApply(apply, planRoleArn, label) {
   object(apply, ["awsRoleArn", "githubEnvironment", "approvers"], label);
   text(apply.awsRoleArn, roleArn, `${label} awsRoleArn`);
@@ -57,13 +68,7 @@ function validateApply(apply, planRoleArn, label) {
     /^(?!preview(?:-|$))[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/,
     `${label} githubEnvironment`,
   );
-  check(
-    Array.isArray(apply.approvers) && apply.approvers.length > 0,
-    `${label} approvers must name at least one GitHub login`,
-  );
-  // An App login ends in [bot], which this pattern refuses.
-  for (const login of apply.approvers)
-    text(login, /^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/, `${label} approver`);
+  validateApprovers(apply.approvers, label);
 }
 
 export function validateTerraformPolicy(policy) {
@@ -85,6 +90,7 @@ export function validateTerraformPolicy(policy) {
         "awsRegion",
         "awsPlanRoleArn",
         "awsProfile",
+        "resources",
         "apply",
       ],
       `stack ${name}`,
@@ -102,22 +108,42 @@ export function validateTerraformPolicy(policy) {
         /^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$/,
         `stack ${name} awsProfile`,
       );
-    if (stack.apply !== undefined)
-      validateApply(stack.apply, stack.awsPlanRoleArn, `stack ${name} apply`);
+    check(
+      Array.isArray(stack.resources) && stack.resources.length > 0,
+      `stack ${name} resources must list at least one address`,
+    );
+    for (const address of stack.resources)
+      text(address, addressPattern, `stack ${name} resource address`);
+    validateApply(stack.apply, stack.awsPlanRoleArn, `stack ${name} apply`);
   }
   return policy;
 }
 
+function parsePolicy(source) {
+  const errors = [];
+  const tree = parseTree(source, errors, { allowTrailingComma: true });
+  check(tree && errors.length === 0, "policy is not valid JSONC");
+  return getNodeValue(tree);
+}
+
 export function loadTerraformPolicy(root, policyPath = defaultPolicyPath) {
   relative(policyPath, "policy path");
-  const errors = [];
-  const tree = parseTree(
-    fs.readFileSync(path.join(root, policyPath), "utf8"),
-    errors,
-    { allowTrailingComma: true },
+  return validateTerraformPolicy(
+    parsePolicy(fs.readFileSync(path.join(root, policyPath), "utf8")),
   );
-  check(tree && errors.length === 0, "policy is not valid JSONC");
-  return validateTerraformPolicy(getNodeValue(tree));
+}
+
+// Reads only the approvers, so a pull request can change the rest of the policy
+// and still be judged by the people the default branch names.
+export function approversOf(source, name) {
+  const stacks = parsePolicy(source)?.stacks;
+  check(
+    stacks && typeof name === "string" && Object.hasOwn(stacks, name),
+    "stack is not in the default branch's policy",
+  );
+  const approvers = stacks[name]?.apply?.approvers;
+  validateApprovers(approvers, `stack ${name}`);
+  return approvers;
 }
 
 // Fork code never gets the role, whatever the caller's settings are.
@@ -132,14 +158,9 @@ export function assertPlanContext({ event, repository, headRepository }) {
 // Only a person the stack names may apply, by hand and from the default branch.
 // A re-run keeps the first actor, so the person who re-runs is checked as well.
 export function assertApplyContext(
-  policy,
-  name,
+  approvers,
   { event, ref, defaultBranch, actors, reviewed },
 ) {
-  const apply = Object.hasOwn(policy.stacks, name)
-    ? policy.stacks[name].apply
-    : undefined;
-  check(apply, `stack ${name} declares no apply`);
   check(event === "workflow_dispatch", "apply runs only on workflow_dispatch");
   check(
     defaultBranch && ref === `refs/heads/${defaultBranch}`,
@@ -147,13 +168,116 @@ export function assertApplyContext(
   );
   for (const actor of actors)
     check(
-      apply.approvers.includes(actor),
+      approvers.includes(actor),
       `apply was started by ${actor || "nobody"}, who is not an approver`,
     );
   check(
     fingerprintPattern.test(reviewed ?? ""),
     "apply needs the fingerprint of the reviewed plan",
   );
+}
+
+// Passes only if an approver's latest review approves exactly this commit. A
+// later push, a dismissal or a request for changes takes the approval away.
+export function assertApproved(reviews, { approvers, author, head }) {
+  const latest = new Map();
+  // GitHub lists reviews oldest first. A comment does not change a verdict.
+  for (const { user, state, commit_id: commit } of reviews)
+    if (
+      user?.type === "User" &&
+      user.login !== author &&
+      approvers.includes(user.login) &&
+      state !== "COMMENTED" &&
+      state !== "PENDING"
+    )
+      latest.set(user.login, { state, commit });
+  const verdicts = [...latest.values()];
+  check(
+    verdicts.every(({ state }) => state !== "CHANGES_REQUESTED"),
+    "review: an approver requested changes",
+  );
+  check(
+    verdicts.some(
+      ({ state, commit }) => state === "APPROVED" && commit === head,
+    ),
+    `review: waiting for ${approvers.join(" or ")} to approve commit ${head}. After the approval, re-run this job`,
+  );
+}
+
+// Runs before any code of the revision and before AWS credentials, in every job
+// and on every attempt. It asks GitHub for the current state each time: the event
+// payload of a re-run is as old as its first attempt.
+export async function assertHumanReview(context, get) {
+  const { operation, stack, policyPath, repository, defaultBranch, commit } =
+    context;
+  check(repository && defaultBranch, "review needs the repository");
+  check(commitPattern.test(commit ?? ""), "review needs a full commit SHA");
+  relative(policyPath, "policy path");
+  const approvers = approversOf(
+    await get(
+      `contents/${policyPath}?ref=${encodeURIComponent(defaultBranch)}`,
+      "raw",
+    ),
+    stack,
+  );
+
+  let pull;
+  if (operation === "plan") {
+    assertPlanContext(context);
+    check(/^[1-9][0-9]*$/.test(context.number ?? ""), "plan has no number");
+    pull = await get(`pulls/${context.number}`);
+    check(pull.state === "open", "review: the pull request is not open");
+    check(
+      pull.head?.repo?.full_name === repository,
+      "plan runs only for branches of the same repository",
+    );
+    check(
+      pull.head.sha === commit,
+      "review: the pull request has a newer commit than this run",
+    );
+  } else {
+    assertApplyContext(approvers, context);
+    const tip = await get(`git/ref/heads/${encodeURIComponent(defaultBranch)}`);
+    check(
+      tip.object?.sha === commit,
+      "review: the default branch has moved since this run started",
+    );
+    const merged = (await get(`commits/${commit}/pulls`)).filter(
+      (item) => item.merged_at && item.merge_commit_sha === commit,
+    );
+    check(
+      merged.length === 1,
+      "review: the newest commit is not the merge of one pull request",
+    );
+    pull = merged[0];
+    // The approval covers the pull request's files. If the merge added anything
+    // from the default branch, nobody approved the result.
+    const [result, approved] = await Promise.all(
+      [commit, pull.head.sha].map((sha) => get(`git/commits/${sha}`)),
+    );
+    check(
+      result.tree?.sha && result.tree.sha === approved.tree?.sha,
+      "review: the merged files differ from the approved revision. Update the pull request before it merges",
+    );
+  }
+  check(
+    pull.base?.ref === defaultBranch,
+    "review: the pull request does not target the default branch",
+  );
+
+  const reviews = [];
+  for (let page = 1; ; page += 1) {
+    const batch = await get(
+      `pulls/${pull.number}/reviews?per_page=100&page=${page}`,
+    );
+    reviews.push(...batch);
+    if (batch.length < 100) break;
+  }
+  assertApproved(reviews, {
+    approvers,
+    author: pull.user?.login,
+    head: pull.head.sha,
+  });
 }
 
 function version(root, file) {
@@ -247,31 +371,107 @@ export function assertReviewed(plan, reviewed) {
   );
 }
 
-export function renderSummary(name, source, counts, planText) {
-  const bytes = Buffer.from(planText);
-  const shown =
-    bytes.length > maxPlanText
-      ? `${bytes.subarray(0, maxPlanText).toString("utf8")}\n(cut: the full plan is in the job log)`
-      : planText.trimEnd();
-  // A fence longer than any run of backticks in the plan cannot be closed by it.
-  const longest = Math.max(
-    2,
-    ...[...shown.matchAll(/`+/g)].map(([run]) => run.length),
+// Everything in the plan must be a resource the stack declares. The message
+// names none of the others: their addresses come from the plan.
+export function assertDeclared(plan, resources) {
+  const other = (plan.resource_changes ?? []).filter(
+    ({ address, deposed }) => deposed || !resources.includes(address),
   );
-  const fence = "`".repeat(longest + 1);
-  const from = source.head
-    ? `\`${source.commit}\`, the merge of pull request head \`${source.head}\` into its base branch`
-    : `\`${source.commit}\``;
+  check(
+    other.length === 0,
+    `plan covers ${other.length} resource(s) that the policy does not list`,
+  );
+}
+
+const actionNames = {
+  "no-op": "no change",
+  create: "create",
+  update: "change",
+  read: "read",
+  forget: "remove from state",
+};
+const plain = (value) =>
+  value === null || ["boolean", "number"].includes(typeof value);
+
+const hasUnknown = (value) =>
+  value === true ||
+  (value !== null &&
+    typeof value === "object" &&
+    Object.values(value).some(hasUnknown));
+
+// Attribute names come from the provider's schema. A value is shown only if it
+// is a boolean, a number or null, and Terraform does not call it sensitive.
+function changedAttributes(change) {
+  const { before, after, after_unknown: unknown } = change;
+  const keys = new Set(
+    [before, after, unknown].flatMap((value) => Object.keys(value ?? {})),
+  );
+  return [...keys].sort().flatMap((key) => {
+    const was = before?.[key] ?? null;
+    const will = after?.[key] ?? null;
+    const pending = hasUnknown(unknown?.[key]);
+    if (
+      !pending &&
+      JSON.stringify(sorted(was)) === JSON.stringify(sorted(will))
+    )
+      return [];
+    const known = /^[a-z][a-z0-9_]{0,63}$/.test(key);
+    const name = known ? key : "other";
+    const hidden =
+      !known ||
+      pending ||
+      change.before_sensitive === true ||
+      change.after_sensitive === true ||
+      change.before_sensitive?.[key] ||
+      change.after_sensitive?.[key] ||
+      !plain(was) ||
+      !plain(will);
+    return [hidden ? `\`${name}\`` : `\`${name}\` (${was} to ${will})`];
+  });
+}
+
+// Built from the policy's own addresses and fixed words. No text of the plan
+// gets in, because the pull request controls that text.
+export function renderSummary(name, source, plan, resources) {
+  const counts = countChanges(plan);
+  const outputs = Object.values(plan.output_changes ?? {}).filter(
+    ({ actions }) => actions?.join() !== "no-op",
+  ).length;
+  const lines = resources.map((address) => {
+    const found = (plan.resource_changes ?? []).find(
+      (item) => item.address === address,
+    );
+    if (!found) return `| \`${address}\` | not in the plan | |`;
+    const actions = found.change.actions.join("/");
+    const action = Object.hasOwn(actionNames, actions)
+      ? actionNames[actions]
+      : "destroy or replace";
+    return `| \`${address}\` | ${action} | ${changedAttributes(found.change).join(", ")} |`;
+  });
   return [
     `### Terraform plan: ${name}`,
     "",
-    `${counts.import} to import, ${counts.add} to add, ${counts.change} to change, ${counts.destroy} to destroy or replace. Planned from ${from}.`,
+    `${counts.import} to import, ${counts.add} to add, ${counts.change} to change, ${counts.destroy} to destroy or replace, ${outputs} output(s) to change. Planned from \`${source.commit}\`.`,
     "",
     `Plan fingerprint: \`${source.fingerprint}\``,
     "",
-    fence,
-    shown,
-    fence,
+    "| Resource | Action | Changed attributes |",
+    "| --- | --- | --- |",
+    ...lines,
+    "",
+    "Only booleans, numbers and nulls are shown. Read the other values in the approved commit.",
     "",
   ].join("\n");
+}
+
+// Terraform's output is not printed: it quotes the plan. A failed step shows the
+// headings of its errors, in printable ASCII and cut short.
+export function errorHeadings(log) {
+  const headings = log
+    .replace(/\u001b\[[0-9;]*m/g, "")
+    .split("\n")
+    .flatMap((line) => line.match(/\bError: .*/)?.[0] ?? [])
+    .map((line) => line.replace(/[^ -~]/g, "").slice(0, 300));
+  // Terragrunt repeats Terraform's errors.
+  return [...new Set(headings)].slice(0, 10);
 }
