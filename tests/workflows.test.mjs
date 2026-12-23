@@ -31,7 +31,7 @@ test("every action reference is pinned to a full commit SHA", () => {
   }
 });
 
-test("every direct job runs on an approved Ubicloud runner", () => {
+test("every direct job runs on an approved runner", () => {
   const approvedRunners = new Set([
     "ubicloud-standard-2",
     "ubicloud-standard-4",
@@ -43,6 +43,15 @@ test("every direct job runs on an approved Ubicloud runner", () => {
     const workflow = parse(fs.readFileSync(`${directory}/${name}`, "utf8"));
     for (const [jobName, job] of Object.entries(workflow.jobs)) {
       if (job.uses) continue;
+      if (name === "npm-changesets.yml" && jobName === "release") {
+        // npm refuses provenance from Ubicloud, and the organization has no
+        // `ubuntu-latest` capacity. Group and label are both needed.
+        assert.deepEqual(job["runs-on"], {
+          group: "github-linux",
+          labels: "github-amd64",
+        });
+        continue;
+      }
       assert.ok(
         approvedRunners.has(job["runs-on"]) ||
           (name === "cloudflare-version.yml" &&
@@ -1832,12 +1841,16 @@ test("npm changesets flow publishes with OIDC and never opens a pull request", (
   assert.match(source, /changesets\/action\/publish@[0-9a-f]{40} # v2\./);
   const publish = release.steps.find((step) => step.id === "changesets");
   assert.deepEqual(publish.with, { script: "${{ inputs.publish-command }}" });
+  assert.equal(publish.if, "steps.freshness.outputs.stale == 'false'");
+  // Pending changesets are found on a small runner first, so an ordinary push
+  // never takes a GitHub-hosted one.
+  assert.deepEqual(release.needs, ["quality", "plan"]);
+  assert.equal(release.if, "needs.plan.outputs.pending == 'false'");
   assert.equal(
-    publish.if,
-    "steps.pending.outputs.pending == 'false' && steps.freshness.outputs.stale == 'false'",
+    workflow.jobs.plan.outputs.pending,
+    "${{ steps.pending.outputs.pending }}",
   );
-  const freshness = release.steps.find((step) => step.id === "freshness");
-  assert.equal(freshness.if, "steps.pending.outputs.pending == 'false'");
+  assert.equal(workflow.jobs.plan.permissions, undefined);
   // Provenance follows source visibility; the registry refuses it from
   // private repositories rather than degrading.
   assert.match(
@@ -1847,11 +1860,12 @@ test("npm changesets flow publishes with OIDC and never opens a pull request", (
   assert.match(source, /ACTIONS_ID_TOKEN_REQUEST_URL/);
 });
 
-/** Runs a step of the Changesets release job in `cwd`, returns its outputs. */
+/** Runs a step of the Changesets flow in `cwd`, returns its outputs. */
 function runChangesetsStep(id, cwd, env = {}) {
-  const step = parse(
+  const { plan, release } = parse(
     fs.readFileSync(`${directory}/npm-changesets.yml`, "utf8"),
-  ).jobs.release.steps.find((step) => step.id === id);
+  ).jobs;
+  const step = [...plan.steps, ...release.steps].find((step) => step.id === id);
   const output = path.join(cwd, `output-${id}`);
   fs.writeFileSync(output, "");
   const result = spawnSync("bash", ["-e", "-c", step.run], {
@@ -1989,6 +2003,7 @@ test("npm changesets guard rejects real credentials, allows the placeholder", (t
   const cases = [
     // [label, user npmrc, project npmrc, env overrides, expected status]
     ["no oidc", null, null, { ACTIONS_ID_TOKEN_REQUEST_URL: "" }, 1],
+    ["self-hosted", null, null, { RUNNER_ENVIRONMENT: "self-hosted" }, 1],
     ["env NODE_AUTH_TOKEN", null, null, { NODE_AUTH_TOKEN: "npm_x" }, 1],
     ["env NPM_TOKEN", null, null, { NPM_TOKEN: "npm_x" }, 1],
     ["no npmrc anywhere", null, null, {}, 0],
@@ -2069,6 +2084,7 @@ test("npm changesets guard rejects real credentials, allows the placeholder", (t
     const env = {
       ...process.env,
       ACTIONS_ID_TOKEN_REQUEST_URL: "https://oidc",
+      RUNNER_ENVIRONMENT: "github-hosted",
       NPM_CONFIG_USERCONFIG: path.join(cwd, "absent-user-npmrc"),
       ...extra,
     };

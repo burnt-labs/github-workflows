@@ -3,3 +3,4 @@ self-hosted-runner:
     - ubicloud-standard-2
     - ubicloud-standard-4
     - ubicloud-standard-8
+    - github-amd64

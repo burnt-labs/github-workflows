@@ -71,7 +71,9 @@ These are not preferences. Changes that break them will be rejected.
 - Run every direct job on Ubicloud. Use `ubicloud-standard-2` for lightweight
   policy, metadata, and release orchestration jobs; `ubicloud-standard-4` for
   jobs that install, test, build, package, or publish consumer application code;
-  and `ubicloud-standard-8` for container builds.
+  and `ubicloud-standard-8` for container builds. The one exception is the
+  publish job in `npm-changesets.yml`: npm accepts provenance only from
+  GitHub-hosted runners, so it uses the `github-linux` runner group.
 - Pin every `uses:` reference to a full commit SHA with a trailing version
   comment. Dependabot advances the pins.
 - Pin the npm CLI in every job that runs a consumer's `install`, and never

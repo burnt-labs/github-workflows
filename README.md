@@ -399,7 +399,9 @@ the branch has moved on, unless a newer version has been published.
 
 Its inputs are `publish-command` (default `npm run publish:packages`),
 `quality-policy-path`, and an optional `post-publish-command`. The caller grants
-`contents: write` and `id-token: write`. A
+`contents: write` and `id-token: write`, and its repository needs access to the
+`github-linux` runner group, because npm accepts provenance only from
+GitHub-hosted runners. An organization owner grants that. A
 multi-package publish is not transactional, so a run that fails partway can
 leave some packages live and others missing; `post-publish-command` is a
 repository-root check of what actually reached the registry, run whenever the

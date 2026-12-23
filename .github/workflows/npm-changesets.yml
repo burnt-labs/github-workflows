@@ -34,6 +34,8 @@
 #   at the CALLER's workflow file; OIDC identifies the top-level workflow,
 #   and npm allows one workflow per package, so all publishes must run from
 #   that one file
+# - access to the `github-linux` runner group, which an organization owner
+#   grants per repository; without it the publish job never gets a runner
 # - publish-command when its script differs from the default; it runs from
 #   the repository root
 # - optionally post-publish-command, a check of what actually reached the
@@ -113,10 +115,49 @@ jobs:
     with:
       quality-policy-path: ${{ inputs.quality-policy-path }}
 
+  plan:
+    name: Look for pending changesets
+    needs: quality
+    runs-on: ubicloud-standard-2
+    outputs:
+      pending: ${{ steps.pending.outputs.pending }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # A pending changeset describes a change that is on the branch but in no
+      # released version. Publishing now would put that change on npm under a
+      # version whose changelog does not mention it, so the publish job is
+      # skipped and the change waits for the next version pull request.
+      # Changesets CLI v3 keeps the changesets a prerelease has already used in
+      # `.changeset/pre/`, which is why only the top level counts. The ignored
+      # names are the ones @changesets/read ignores.
+      - name: Look for pending changesets
+        id: pending
+        run: |
+          pending="$(find .changeset -maxdepth 1 -type f -name '*.md' \
+            ! -name '.*' ! -iname README.md ! -name AGENTS.md \
+            ! -name CLAUDE.md ! -name GEMINI.md)"
+          if [ -z "$pending" ]; then
+            echo "pending=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "pending=true" >> "$GITHUB_OUTPUT"
+            echo "$pending"
+            echo "::notice::$(wc -l <<< "$pending") pending changeset(s). Nothing is published until a version pull request is merged."
+          fi
+
   release:
     name: Publish
-    needs: quality
-    runs-on: ubicloud-standard-4
+    needs: [quality, plan]
+    if: needs.plan.outputs.pending == 'false'
+    # npm refuses provenance from a self-hosted runner, and Ubicloud counts as
+    # one (E422, "Unsupported GitHub Actions runner environment"). The
+    # organization has no standard GitHub-hosted runners, so `ubuntu-latest`
+    # would queue forever; this is its GitHub-hosted larger runner. A caller's
+    # repository must be allowed to use the runner group.
+    runs-on:
+      group: github-linux
+      labels: github-amd64
     concurrency:
       # Enforced here rather than trusted to the caller: two concurrent runs
       # would publish the same versions at once, and NOT cancel-in-progress
@@ -166,6 +207,10 @@ jobs:
       # handed npm anything.
       - name: Verify trusted-publishing credentials
         run: |
+          if [ "$RUNNER_ENVIRONMENT" != "github-hosted" ]; then
+            echo "::error::This job is on a $RUNNER_ENVIRONMENT runner. npm accepts provenance only from GitHub-hosted runners."
+            exit 1
+          fi
           if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
             echo "::error::No OIDC token available. The calling workflow must grant id-token: write."
             exit 1
@@ -219,26 +264,6 @@ jobs:
       # multi-package publish.
       - name: Build
         run: ${{ fromJSON(needs.quality.outputs.quality-policy).commands.build }}
-      # A pending changeset describes a change that is on the branch but in no
-      # released version. Publishing now would put that change on npm under a
-      # version whose changelog does not mention it, so the run stops here and
-      # the change waits for the next version pull request. Changesets CLI v3
-      # keeps the changesets a prerelease has already used in
-      # `.changeset/pre/`, which is why only the top level counts. The ignored
-      # names are the ones @changesets/read ignores.
-      - name: Look for pending changesets
-        id: pending
-        run: |
-          pending="$(find .changeset -maxdepth 1 -type f -name '*.md' \
-            ! -name '.*' ! -iname README.md ! -name AGENTS.md \
-            ! -name CLAUDE.md ! -name GEMINI.md)"
-          if [ -z "$pending" ]; then
-            echo "pending=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "pending=true" >> "$GITHUB_OUTPUT"
-            echo "$pending"
-            echo "::notice::$(wc -l <<< "$pending") pending changeset(s). Nothing is published until a version pull request is merged."
-          fi
       # The concurrency group serializes runs but does not order them: an
       # older push whose quality job finished late can enter the group after a
       # newer release, and publishing its older versions would move the npm
@@ -248,7 +273,6 @@ jobs:
       # own run publishes nothing and this release would be lost.
       - name: Check that npm has nothing newer
         id: freshness
-        if: steps.pending.outputs.pending == 'false'
         run: |
           # Changesets' own list of what it is about to publish, with the
           # dist-tag for each package.
@@ -291,7 +315,7 @@ jobs:
       # job token, which is its default.
       - name: Publish to npm
         id: changesets
-        if: steps.pending.outputs.pending == 'false' && steps.freshness.outputs.stale == 'false'
+        if: steps.freshness.outputs.stale == 'false'
         uses: changesets/action/publish@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
         with:
           script: ${{ inputs.publish-command }}
@@ -306,9 +330,9 @@ jobs:
       # fails partway leaves some packages live and others missing, and the
       # failure alone does not say which. always() is what lets the check run
       # after a failed publish; the outcome test confines it to runs that
-      # actually attempted one — a skipped publish (pending changesets, a
-      # newer version, or an earlier step failing) has outcome `skipped` and
-      # published unset, so it never matches. It runs from the repository root
+      # actually attempted one — a skipped publish (a newer version, or an
+      # earlier step failing) has outcome `skipped` and published unset, so it
+      # never matches. It runs from the repository root
       # like the publish command, but without GITHUB_TOKEN.
       - name: Verify the published packages
         if: >-
