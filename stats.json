@@ -1,25 +1,33 @@
 {
   "categories": {
+    "oidc-trust-configuration": {
+      "accepts": 0,
+      "examples": [
+        "S1 on PR #80"
+      ],
+      "rejects": 1,
+      "weighted_score": -0.6667
+    },
     "output-collision": {
       "accepts": 1,
       "examples": [],
       "rejects": 0,
-      "weighted_score": 0.2
+      "weighted_score": 0.3333
     },
     "semver-range-mismatch": {
       "accepts": 1,
       "examples": [],
       "rejects": 0,
-      "weighted_score": 0.2
+      "weighted_score": 0.3333
     },
     "validation-bypass": {
       "accepts": 1,
       "examples": [],
       "rejects": 0,
-      "weighted_score": 0.2
+      "weighted_score": 0.3333
     }
   },
-  "events": 3,
+  "events": 4,
   "funnel": {
     "already_posted": 0,
     "by_severity": {
@@ -30,16 +38,16 @@
         "medium": 1
       },
       "posted": {
-        "high": 1,
-        "medium": 5
+        "high": 3,
+        "medium": 12
       },
       "raised": {
-        "high": 1,
+        "high": 3,
         "low": 4,
-        "medium": 6
+        "medium": 13
       }
     },
-    "duration_s": 569.7,
+    "duration_s": 1776.1,
     "held": 4,
     "held_by_stage": {
       "no_scenario": 0,
@@ -55,32 +63,32 @@
       "unruled": 0
     },
     "outcomes": {
-      "posted": 5
+      "posted": 15
     },
     "outside_diff": 0,
-    "posted": 6,
+    "posted": 15,
     "pre_existing": 0,
-    "raised": 11,
+    "raised": 20,
     "refuted": 0,
-    "reviews": 5,
+    "reviews": 15,
     "tokens": {
-      "billed_input": 2664367,
-      "cache_read": 197376,
+      "billed_input": 10525603,
+      "cache_read": 951142,
       "cache_write": 0,
-      "input": 2664367,
-      "output": 18172
+      "input": 10525603,
+      "output": 52365
     },
     "tokens_per_posted_finding": {
-      "billed_input": 444061,
-      "output": 3029
+      "billed_input": 701707,
+      "output": 3491
     },
     "window_days": 30
   },
-  "generated_at": "2026-12-22T02:30:28+00:00",
+  "generated_at": "2026-12-23T02:31:00+00:00",
   "users": {
     "2xburnt": {
       "accepts": 3,
-      "rejects": 0
+      "rejects": 1
     }
   }
 }
