@@ -1904,12 +1904,13 @@ function changesetsRepository(t) {
   };
   const manifest = (version, extra = {}) =>
     `${JSON.stringify({ name: "a", version, ...extra }, null, 2)}\n`;
+  const remove = (file) => fs.rmSync(path.join(root, file));
   git("init", "-q", "-b", "main");
   git("remote", "add", "origin", root);
   write(".changeset/README.md", "# Changesets\n");
   write(".changeset/config.json", "{}\n");
   write("packages/a/package.json", manifest("1.0.0"));
-  return { root, write, commit, manifest };
+  return { root, write, remove, commit, manifest };
 }
 
 test("npm changesets flow holds the publish while a changeset is pending", (t) => {
@@ -1925,7 +1926,7 @@ test("npm changesets flow holds the publish while a changeset is pending", (t) =
 });
 
 test("npm changesets flow stands down only for a newer version", (t) => {
-  const { root, write, commit, manifest } = changesetsRepository(t);
+  const { root, write, remove, commit, manifest } = changesetsRepository(t);
   const release = commit("release 1.0.0");
   const stale = () =>
     runChangesetsStep("freshness", root, {
@@ -1940,11 +1941,16 @@ test("npm changesets flow stands down only for a newer version", (t) => {
     "packages/a/package.json",
     manifest("1.0.0", { dependencies: { b: "^2.0.0" } }),
   );
-  write("packages/b/package.json", manifest("0.0.1"));
+  write("packages/b/package.json", manifest("0.0.1", { name: "b" }));
   commit("feature with a changeset");
   assert.equal(stale(), "false");
-  write("packages/a/package.json", manifest("1.0.1"));
-  commit("release 1.0.1");
+  // Moving a package releases nothing by itself. Moving and bumping it does.
+  remove("packages/a/package.json");
+  write("packages/sdk/package.json", manifest("1.0.0"));
+  commit("move the package");
+  assert.equal(stale(), "false");
+  write("packages/sdk/package.json", manifest("1.0.1"));
+  commit("release 1.0.1 from the new path");
   assert.equal(stale(), "true");
 });
 

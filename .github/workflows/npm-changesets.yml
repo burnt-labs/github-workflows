@@ -262,12 +262,19 @@ jobs:
           # them for this one fetch.
           git -c credential.helper= -c credential.helper='!gh auth git-credential' \
             fetch --quiet --no-tags origin "refs/heads/$REF_NAME"
-          newer=""
-          while IFS= read -r manifest; do
-            was="$(git show "$RUN_SHA:$manifest" | jq -r '.version // ""')"
-            now="$(git show "FETCH_HEAD:$manifest" | jq -r '.version // ""')"
-            [ "$was" = "$now" ] || newer+="$manifest: $was -> $now"$'\n'
-          done < <(git diff --name-only --diff-filter=M "$RUN_SHA" FETCH_HEAD -- ':(glob)**/package.json')
+          # Compared by package name, not by path, so a package that moved
+          # and was bumped in the same commit still counts.
+          versions() {
+            git ls-tree -r --name-only "$1" -- | grep -E '(^|/)package\.json$' |
+              while IFS= read -r manifest; do
+                git show "$1:$manifest" |
+                  jq -r 'select(.name and .version) | "\(.name)\t\(.version)"'
+              done
+          }
+          newer="$(awk -F '\t' '
+            NR == FNR { known[$1]; released[$0]; next }
+            ($1 in known) && !($0 in released) { print $1 " is now " $2 }
+          ' <(versions "$RUN_SHA") <(versions FETCH_HEAD))"
           if [ -z "$newer" ]; then
             echo "stale=false" >> "$GITHUB_OUTPUT"
           else
