@@ -1779,14 +1779,24 @@ test("npm publish runs package-scoped steps in the package directory", () => {
   }
 });
 
-test("npm changesets flow publishes with OIDC and API commits only", () => {
+test("npm changesets flow publishes with OIDC and never opens a pull request", () => {
   const source = fs.readFileSync(`${directory}/npm-changesets.yml`, "utf8");
   const workflow = parse(source);
   const release = workflow.jobs.release;
-  assert.equal(release.permissions["id-token"], "write");
+  // The exact grant: no pull-requests scope, because the organization does not
+  // let Actions create pull requests and the flow must not depend on it.
+  assert.deepEqual(release.permissions, {
+    contents: "write",
+    "id-token": "write",
+  });
+  assert.deepEqual(Object.keys(workflow.on.workflow_call.inputs).sort(), [
+    "post-publish-command",
+    "publish-command",
+    "quality-policy-path",
+  ]);
   // Serialization is enforced here, not trusted to the caller: concurrent
-  // runs force-update the changeset-release branch, and a cancel between
-  // publish and tagging leaves registry versions with nothing behind them.
+  // runs would publish the same versions, and a cancel between publish and
+  // tagging leaves registry versions with nothing behind them.
   assert.match(release.concurrency.group, /github\.repository/);
   assert.equal(release.concurrency["cancel-in-progress"], false);
   const checkout = release.steps.find((step) =>
@@ -1812,33 +1822,22 @@ test("npm changesets flow publishes with OIDC and API commits only", () => {
   );
   assert.match(validate.if, /workingDirectory != '\.'/);
   assert.match(validate.run, /repository root/);
+  // The publish subaction only. The root action opens a version pull request
+  // when it finds a changeset, and `version` exists for nothing else.
+  const actions = release.steps
+    .map((step) => step.uses)
+    .filter((uses) => uses?.startsWith("changesets/action"));
+  assert.equal(actions.length, 1);
+  assert.match(actions[0], /^changesets\/action\/publish@[0-9a-f]{40}$/);
+  assert.match(source, /changesets\/action\/publish@[0-9a-f]{40} # v2\./);
   const publish = release.steps.find((step) => step.id === "changesets");
-  // changesets/action v2 names: it throws on the v1 names and on
-  // commitMode before running anything, so pin the exact key set.
-  assert.match(publish.uses, /^changesets\/action@[0-9a-f]{40}$/);
-  assert.match(source, /changesets\/action@[0-9a-f]{40} # v2\./);
-  assert.deepEqual(Object.keys(publish.with).sort(), [
-    "commit-message",
-    "pr-title",
-    "publish-script",
-    "push-with-git-cli",
-    "version-script",
-  ]);
-  assert.equal(publish.with["pr-title"], "${{ inputs.pr-title }}");
-  assert.equal(publish.with["commit-message"], "${{ inputs.pr-commit }}");
-  assert.equal(publish.with["version-script"], "${{ inputs.version-command }}");
-  assert.equal(publish.with["publish-script"], "${{ inputs.publish-command }}");
-  // API pushes only: the git CLI has no credentials (checkout does not
-  // persist them), and AGENTS.md allows no git CLI write-back.
-  assert.equal(publish.with["push-with-git-cli"], false);
-  // v2 throws when GITHUB_TOKEN differs from the github-token input, whose
-  // default is the job token.
-  assert.equal(publish.with["github-token"], undefined);
-  assert.equal(publish.env.GITHUB_TOKEN, "${{ secrets.GITHUB_TOKEN }}");
-  // A stale run — one whose branch has already moved on — must stand down
-  // rather than force-update the version pull request backwards.
-  assert.equal(publish.if, "steps.freshness.outputs.stale == 'false'");
-  assert.ok(release.steps.find((step) => step.id === "freshness"));
+  assert.deepEqual(publish.with, { script: "${{ inputs.publish-command }}" });
+  assert.equal(
+    publish.if,
+    "steps.pending.outputs.pending == 'false' && steps.freshness.outputs.stale == 'false'",
+  );
+  const freshness = release.steps.find((step) => step.id === "freshness");
+  assert.equal(freshness.if, "steps.pending.outputs.pending == 'false'");
   // Provenance follows source visibility; the registry refuses it from
   // private repositories rather than degrading.
   assert.match(
@@ -1846,6 +1845,107 @@ test("npm changesets flow publishes with OIDC and API commits only", () => {
     /repository\.private == false/,
   );
   assert.match(source, /ACTIONS_ID_TOKEN_REQUEST_URL/);
+});
+
+/** Runs a step of the Changesets release job in `cwd`, returns its outputs. */
+function runChangesetsStep(id, cwd, env = {}) {
+  const step = parse(
+    fs.readFileSync(`${directory}/npm-changesets.yml`, "utf8"),
+  ).jobs.release.steps.find((step) => step.id === id);
+  const output = path.join(cwd, `.git/output-${id}`);
+  fs.writeFileSync(output, "");
+  const result = spawnSync("bash", ["-e", "-c", step.run], {
+    cwd,
+    encoding: "utf8",
+    env: { ...process.env, ...env, GITHUB_OUTPUT: output },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  return {
+    stdout: result.stdout,
+    outputs: Object.fromEntries(
+      fs
+        .readFileSync(output, "utf8")
+        .trim()
+        .split("\n")
+        .map((line) => line.split("=")),
+    ),
+  };
+}
+
+/** A repository whose origin is itself, with one published package. */
+function changesetsRepository(t) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "changesets-flow-"));
+  t.after(() => fs.rmSync(root, { recursive: true }));
+  const git = (...args) => {
+    const result = spawnSync("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        GIT_CONFIG_GLOBAL: os.devNull,
+        GIT_CONFIG_SYSTEM: os.devNull,
+        GIT_AUTHOR_NAME: "t",
+        GIT_AUTHOR_EMAIL: "t@example.com",
+        GIT_COMMITTER_NAME: "t",
+        GIT_COMMITTER_EMAIL: "t@example.com",
+      },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trim();
+  };
+  const write = (file, content) => {
+    fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+    fs.writeFileSync(path.join(root, file), content);
+  };
+  const commit = (message) => {
+    git("add", "-A");
+    git("commit", "-q", "-m", message);
+    return git("rev-parse", "HEAD");
+  };
+  const manifest = (version, extra = {}) =>
+    `${JSON.stringify({ name: "a", version, ...extra }, null, 2)}\n`;
+  git("init", "-q", "-b", "main");
+  git("remote", "add", "origin", root);
+  write(".changeset/README.md", "# Changesets\n");
+  write(".changeset/config.json", "{}\n");
+  write("packages/a/package.json", manifest("1.0.0"));
+  return { root, write, commit, manifest };
+}
+
+test("npm changesets flow holds the publish while a changeset is pending", (t) => {
+  const { root, write } = changesetsRepository(t);
+  assert.equal(runChangesetsStep("pending", root).outputs.pending, "false");
+  // Changesets a prerelease has already used are not pending.
+  write(".changeset/pre/used.md", '---\n"a": patch\n---\n\nUsed.\n');
+  assert.equal(runChangesetsStep("pending", root).outputs.pending, "false");
+  write(".changeset/new-one.md", '---\n"a": patch\n---\n\nNew.\n');
+  const held = runChangesetsStep("pending", root);
+  assert.equal(held.outputs.pending, "true");
+  assert.match(held.stdout, /::notice::1 pending changeset\(s\)/);
+});
+
+test("npm changesets flow stands down only for a newer version", (t) => {
+  const { root, write, commit, manifest } = changesetsRepository(t);
+  const release = commit("release 1.0.0");
+  const stale = () =>
+    runChangesetsStep("freshness", root, {
+      REF_NAME: "main",
+      RUN_SHA: release,
+    }).outputs.stale;
+  assert.equal(stale(), "false");
+  // A later commit that releases nothing must not cancel this release: it may
+  // carry a changeset, and then its own run publishes nothing either.
+  write(".changeset/next.md", '---\n"a": patch\n---\n\nNext.\n');
+  write(
+    "packages/a/package.json",
+    manifest("1.0.0", { dependencies: { b: "^2.0.0" } }),
+  );
+  write("packages/b/package.json", manifest("0.0.1"));
+  commit("feature with a changeset");
+  assert.equal(stale(), "false");
+  write("packages/a/package.json", manifest("1.0.1"));
+  commit("release 1.0.1");
+  assert.equal(stale(), "true");
 });
 
 test("npm changesets post-publish check runs after any attempted publish", () => {

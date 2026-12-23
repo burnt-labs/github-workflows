@@ -55,12 +55,11 @@ These are not preferences. Changes that break them will be rejected.
 
 - Keep every commit signed.
 - Workflows must never run `git commit` or `git push`, and the tag-derived
-  flows never write versions back to a repository. The one authorized
-  exception to write-back: `npm-changesets.yml` maintains its version pull
-  request and release tags through the GitHub API (`push-with-git-cli: false`)
-  — that write-back is Changesets' entire contract and the reason the flow
-  exists, and API commits are signed by GitHub, which branch protection
-  wants. Nothing may extend this exception to the git CLI.
+  flows never write versions back to a repository. `npm-changesets.yml` creates
+  release tags and GitHub releases through the GitHub API, and nothing else.
+- Workflows never open pull requests. The organization does not let Actions
+  create them, and one opened with the job token starts no CI. A version bump
+  that has to be committed arrives as an ordinary signed pull request.
 - Reusable deployment jobs must use the caller repository's actual target
   environment. Do not introduce `preview` or `preview-*` environments.
 - Candidate and release are semantic roles, mapped by repository policy.
@@ -122,7 +121,7 @@ Fourteen workflows. Twelve are entry points; two are internal.
 | `npm-pr.yml`             | consumer, on `pull_request` | Quality, package dry run                          |
 | `npm-main.yml`           | consumer, on push to main   | Publish the candidate dist-tag, release drafts    |
 | `npm-release.yml`        | consumer, on `release`      | Publish the release dist-tag                      |
-| `npm-changesets.yml`     | consumer, on push to main   | Changesets version PR, multi-package publish      |
+| `npm-changesets.yml`     | consumer, on push to main   | Publish a Changesets workspace's new versions     |
 | `phala-deploy.yml`       | consumer                    | Deploy, set up, update or reseal a Phala CVM      |
 | `modal-deploy.yml`       | consumer                    | Deploy a reviewed Modal target and existing image |
 | `validator-dist.yml`     | consumer                    | Publish built binaries to the validator service   |
@@ -423,8 +422,10 @@ publishes:
   cannot attribute a commit to a package, so with two packages every change
   stream would bump both; Changesets scopes each change to the packages it
   names and cascades bumps through dependents. The caller is a single
-  push-to-main trigger with no routing: merging the version pull request is
-  the release act, and the same run publishes. An optional
+  push-to-main trigger with no routing. The flow only publishes: a person or a
+  bot runs `changeset version` and opens the result as a signed pull request,
+  and the push from merging it publishes. A push with changesets still pending
+  publishes nothing and ends green. An optional
   `post-publish-command` input runs after the publish step whenever it
   published _or failed_ — npm publishes are not transactional, and a partial
   multi-package publish is the one state the resumable publish cannot report —
