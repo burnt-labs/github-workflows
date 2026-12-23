@@ -1,10 +1,11 @@
 {
   "files": {
     "guidance.md": "d59bf86da102bcee877f59f47d41ddb367821a23910a46c3e9c503793837a2be",
-    "memory/INDEX.md": "29e1b8100cd605e812e7a8a36c3ddbaf0bb7e1d11f18f9d48a6536de91e05880",
+    "memory/INDEX.md": "e58c8ddec3d5cc438725d87c318d907fcb9f373dbbd22d0b2be47d50386d9d4e",
     "memory/notes/backup-preview-caller-identity.md": "3178a5882cdd5c869dbe76333508a8f6eb634d2feb8905964ff2a7e4ed102450",
+    "memory/notes/terraform-live-approval-gate.md": "dcf30a0ae4dd55f76417cd60909d713024904cbbb22492a5862e516c48caf3bc",
     "stats.json": "d1e75700b052bfea919a090124d029cb0aaf6248dcac1568a0e34306d90d82b9"
   },
-  "sealed": "67e1eb8d1ea40bc2d6e89936520f140de75936e3",
+  "sealed": "506e8e16d758ea7f2472c1840d67f98c78e71c50",
   "version": 1
 }

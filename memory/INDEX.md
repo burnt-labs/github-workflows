@@ -3,4 +3,5 @@
 _Generated; do not edit by hand. Read full notes with memory_read._
 
 ## module
-- **Backup preview is bound to one EarnOS caller identity** (`backup-preview-caller-identity`) [.github/workflows/ear4810-backup-preview.yml] — The reusable preview job authorizes the caller context, not
+- **Backup preview is bound to one EarnOS caller identity** (`backup-preview-caller-identity`) [.github/workflows/ear4810-backup-preview.yml] — The reusable preview job authorizes the caller context, not 
+- **Terraform approval is revalidated live on every job attempt** (`terraform-live-approval-gate`) ["**/terraform*"] — `terraform.yml` invokes the pinned central bundle's `approva
