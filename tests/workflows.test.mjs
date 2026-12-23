@@ -1927,11 +1927,24 @@ test("npm changesets flow holds the publish while a changeset is pending", (t) =
 
 test("npm changesets flow stands down only for a newer version", (t) => {
   const { root, write, remove, commit, manifest } = changesetsRepository(t);
-  const release = commit("release 1.0.0");
+  // Stands in for the Changesets CLI, which asks the registry: this run would
+  // publish a@1.0.0 and nothing else.
+  const bin = path.join(root, ".git/bin");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "npx"),
+    `#!/bin/sh
+[ "$*" = "--no changeset publish-plan --output $RUNNER_TEMP/publish-plan.json" ] || exit 64
+echo '{"version":1,"plan":[[{"kind":"publish","name":"a","version":"1.0.0"}]]}' > "$5"
+`,
+    { mode: 0o755 },
+  );
+  commit("release 1.0.0");
   const stale = () =>
     runChangesetsStep("freshness", root, {
+      PATH: `${bin}:${process.env.PATH}`,
       REF_NAME: "main",
-      RUN_SHA: release,
+      RUNNER_TEMP: path.join(root, ".git"),
     }).outputs.stale;
   assert.equal(stale(), "false");
   // A later commit that releases nothing must not cancel this release: it may
@@ -1941,8 +1954,14 @@ test("npm changesets flow stands down only for a newer version", (t) => {
     "packages/a/package.json",
     manifest("1.0.0", { dependencies: { b: "^2.0.0" } }),
   );
-  write("packages/b/package.json", manifest("0.0.1", { name: "b" }));
+  write("package.json", manifest("1.0.0", { name: "root", private: true }));
+  write("tests/fixture/package.json", manifest("0.1.0"));
   commit("feature with a changeset");
+  assert.equal(stale(), "false");
+  // Neither do versions of anything this run would not publish.
+  write("package.json", manifest("1.0.1", { name: "root", private: true }));
+  write("tests/fixture/package.json", manifest("0.2.0"));
+  commit("bump the private root and a fixture");
   assert.equal(stale(), "false");
   // Moving a package releases nothing by itself. Moving and bumping it does.
   remove("packages/a/package.json");

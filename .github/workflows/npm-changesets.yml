@@ -242,10 +242,11 @@ jobs:
       # The concurrency group serializes runs but does not order them: an
       # older push whose quality job finished late can enter the group after a
       # newer release, and publishing its older versions would move the npm
-      # dist-tags backwards. So a run stands down once a later commit has
-      # changed a package version. Any other later commit does not matter, and
-      # must not stop the run: that commit may carry a changeset, in which
-      # case its own run publishes nothing and this release would be lost.
+      # dist-tags backwards. So a run stands down once the branch head has
+      # another version of a package this run would publish. Any other later
+      # commit does not matter, and must not stop the run: that commit may
+      # carry a changeset, in which case its own run publishes nothing and this
+      # release would be lost.
       - name: Verify no newer version has landed
         id: freshness
         if: steps.pending.outputs.pending == 'false'
@@ -256,31 +257,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REF_NAME: ${{ github.ref_name }}
-          RUN_SHA: ${{ github.sha }}
         run: |
           # The checkout keeps no credentials, so a private repository needs
           # them for this one fetch.
           git -c credential.helper= -c credential.helper='!gh auth git-credential' \
             fetch --quiet --no-tags origin "refs/heads/$REF_NAME"
-          # Compared by package name, not by path, so a package that moved
-          # and was bumped in the same commit still counts.
-          versions() {
-            git ls-tree -r --name-only "$1" -- | grep -E '(^|/)package\.json$' |
+          # Changesets' own list of what it is about to publish. It leaves out
+          # private packages, fixtures and versions npm already has, so a
+          # change to one of those cannot stop a release.
+          npx --no changeset publish-plan --output "$RUNNER_TEMP/publish-plan.json"
+          # Compared by package name, so a package that moved still counts.
+          newer="$(awk -F '\t' '
+            NR == FNR { name[$1]; version[$0]; next }
+            ($1 in name) && !($0 in version) { print $1 " " $2 " is no longer the version on the branch" }
+          ' <(
+            git ls-tree -r --name-only FETCH_HEAD -- | grep -E '(^|/)package\.json$' |
               while IFS= read -r manifest; do
-                git show "$1:$manifest" |
+                git show "FETCH_HEAD:$manifest" |
                   jq -r 'select(.name and .version) | "\(.name)\t\(.version)"'
               done
-          }
-          newer="$(awk -F '\t' '
-            NR == FNR { known[$1]; released[$0]; next }
-            ($1 in known) && !($0 in released) { print $1 " is now " $2 }
-          ' <(versions "$RUN_SHA") <(versions FETCH_HEAD))"
+          ) <(jq -r '.plan[][] | "\(.name)\t\(.version)"' "$RUNNER_TEMP/publish-plan.json"))"
           if [ -z "$newer" ]; then
             echo "stale=false" >> "$GITHUB_OUTPUT"
           else
             echo "stale=true" >> "$GITHUB_OUTPUT"
             echo "$newer"
-            echo "::notice::A later commit on $REF_NAME changed package versions; standing down in favor of its run."
+            echo "::notice::$REF_NAME already has newer package versions; standing down in favor of that commit's run."
           fi
       # The publish subaction, not the root action: the root action switches to
       # opening a version pull request when it finds a changeset, and this one
