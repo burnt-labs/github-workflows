@@ -4,8 +4,8 @@
     "memory/INDEX.md": "e58c8ddec3d5cc438725d87c318d907fcb9f373dbbd22d0b2be47d50386d9d4e",
     "memory/notes/backup-preview-caller-identity.md": "3178a5882cdd5c869dbe76333508a8f6eb634d2feb8905964ff2a7e4ed102450",
     "memory/notes/terraform-live-approval-gate.md": "dcf30a0ae4dd55f76417cd60909d713024904cbbb22492a5862e516c48caf3bc",
-    "stats.json": "d1e75700b052bfea919a090124d029cb0aaf6248dcac1568a0e34306d90d82b9"
+    "stats.json": "8252cf43c9b0658c209ceb2e01dede90e8899d53b209d627070930d84c70c84b"
   },
-  "sealed": "edcdb4834da100c5d2eca9ed9a9e41ab6211267f",
+  "sealed": "60a5eaa84e33c6015619cdcd21375ce606e4b759",
   "version": 1
 }
