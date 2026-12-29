@@ -8,4 +8,4 @@ This file is machine-maintained from weighted maintainer feedback.
 
 ## Prioritize
 
-No strong category-wide priorities are established. `output-collision`, `semver-range-mismatch`, and `validation-bypass` each have one acceptance, no rejections, and a weighted score of +0.3333. These are limited positive signals, insufficient for category-wide prioritization rules.
+No strong category-wide priorities are established. `output-collision`, `semver-range-mismatch`, and `validation-bypass` each have one acceptance, no rejections, and a weighted score of +0.3333. These remain limited positive signals, insufficient for category-wide prioritization rules.

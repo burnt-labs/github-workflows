@@ -1,12 +1,12 @@
 {
   "files": {
-    "guidance.md": "38df08c40a5de6fa87af5ef310004080fda5885c11d4f694046bb2292cfe9388",
+    "guidance.md": "1189eb76fb2833623b76863be13b86400d11a02b9ecafd7ea9d2b89052d1a94c",
     "memory/INDEX.md": "6bce445e2387378d9c35241406635c44c4259442a2d934828035a7e20e9765f4",
     "memory/notes/backup-preview-caller-identity.md": "3178a5882cdd5c869dbe76333508a8f6eb634d2feb8905964ff2a7e4ed102450",
     "memory/notes/terraform-live-approval-gate.md": "dcf30a0ae4dd55f76417cd60909d713024904cbbb22492a5862e516c48caf3bc",
     "memory/notes/terraform-plan-summary-disclosure-boundary.md": "4bc6a8d122889157ec4257d699baf08ac753bdbde876d6e7767a96ab24b4e95e",
-    "stats.json": "7787876f7fedbe5e60a7f2164e5cc617846e3f93e1b67e7b6377265e3d5367d1"
+    "stats.json": "0861bfcd0f25945f76cdcf3faa602a4a7a8954f5c9696b59edb0b0c62598e07e"
   },
-  "sealed": "b8b0b41783ffcbc63a9bf42138e4789e62ebed7c",
+  "sealed": "6d59dfee5cb99f8e11728ef707807840c150425f",
   "version": 1
 }
